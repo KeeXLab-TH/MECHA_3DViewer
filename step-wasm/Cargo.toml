@@ -1,0 +1,32 @@
+[package]
+name = "step-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Rust WebAssembly STEP (ISO-10303-21) B-Rep parser and mesh tessellator"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+console_error_panic_hook = "0.1"
+getrandom = { version = "0.2", features = ["js"] }
+ruststep = "0.4"
+truck-stepio = "0.3"
+truck-meshalgo = { version = "0.4", default-features = false, features = ["analyzers", "filters", "tessellation"] }
+truck-polymesh = "0.6"
+truck-topology = "0.6"
+
+[dev-dependencies]
+truck-modeling = "0.6"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

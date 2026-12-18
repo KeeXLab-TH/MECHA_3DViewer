@@ -1,0 +1,21 @@
+# Dependencies & Build Output
+node_modules/
+dist/
+.vite/
+
+# Rust build artifacts (keep compiled src/wasm-pkg/ so Vercel builds without Rust)
+step-wasm/target/
+
+# Large raw STEP source files (pre-baked compact .s3dz models in public/models/ are committed instead)
+public/step-files/*.step
+public/step-files/*.stp
+public/step-files/*.STEP
+public/step-files/*.STP
+!public/step-files/example_bearing_hub_ap214.step
+
+# Local / Editor / OS files
+.env
+.env.local
+.DS_Store
+Thumbs.db
+*.log

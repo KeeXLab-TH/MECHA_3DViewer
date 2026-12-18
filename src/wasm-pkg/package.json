@@ -1,0 +1,16 @@
+{
+  "name": "step-wasm",
+  "type": "module",
+  "description": "Rust WebAssembly STEP (ISO-10303-21) B-Rep parser and mesh tessellator",
+  "version": "0.1.0",
+  "files": [
+    "step_wasm_bg.wasm",
+    "step_wasm.js",
+    "step_wasm.d.ts"
+  ],
+  "main": "step_wasm.js",
+  "types": "step_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

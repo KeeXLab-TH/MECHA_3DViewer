@@ -1,0 +1,28 @@
+{
+  "generatedAt": "2026-12-18T05:02:53.038Z",
+  "defaultModelId": "Assem",
+  "models": [
+    {
+      "id": "Assem",
+      "name": "Assem.STEP",
+      "url": "/models/Assem.s3dz",
+      "bakedSizeBytes": 8903683,
+      "sourceSizeBytes": 58390692,
+      "triangleCount": 1234991,
+      "vertexCount": 932246,
+      "instancesCount": 666,
+      "hasColors": true
+    },
+    {
+      "id": "example_bearing_hub_ap214",
+      "name": "example_bearing_hub_ap214.step",
+      "url": "/models/example_bearing_hub_ap214.s3dz",
+      "bakedSizeBytes": 1007,
+      "sourceSizeBytes": 2861,
+      "triangleCount": 84,
+      "vertexCount": 92,
+      "instancesCount": 1,
+      "hasColors": false
+    }
+  ]
+}
