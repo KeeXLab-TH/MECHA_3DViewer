@@ -13,7 +13,7 @@ import {
   doc,
   getDoc,
   getDocs,
-  getFirestore,
+  initializeFirestore,
   onSnapshot,
   orderBy,
   query,
@@ -51,7 +51,32 @@ let dbInstance: Firestore | null = null;
 if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
   authInstance = getAuth(app);
-  dbInstance = getFirestore(app);
+  dbInstance = initializeFirestore(app, {
+    experimentalAutoDetectLongPolling: true,
+  });
+}
+
+function withTimeout<T>(promise: Promise<T>, ms = 12000, msg?: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(
+        new Error(
+          msg ||
+            'เชื่อมต่อ Firebase นานเกินไป กรุณาตรวจสอบว่าเปิด Firestore Database และ Email/Password แล้ว'
+        )
+      );
+    }, ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 function requireFirebase(): { auth: Auth; db: Firestore } {
@@ -106,7 +131,9 @@ function mapFirebaseError(err: unknown): string {
     case 'auth/too-many-requests':
       return 'พยายามเข้าสู่ระบบบ่อยเกินไป กรุณารอสักครู่แล้วลองใหม่';
     case 'permission-denied':
-      return 'ไม่มีสิทธิ์เข้าถึงข้อมูล (กรุณาตรวจสอบ Firestore Rules)';
+      return 'ไม่มีสิทธิ์เข้าถึงข้อมูล (กรุณา Publish กฎใน Firestore Database -> Rules)';
+    case 'unavailable':
+      return 'ไม่สามารถติดต่อ Firestore Database ได้ (ตรวจสอบว่าสร้าง Firestore Database ใน Firebase Console แล้ว)';
     default:
       return err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ Firebase';
   }
@@ -143,30 +170,32 @@ export async function registerWithFirebase(input: {
     throw new Error('กรุณากรอกเบอร์โทรศัพท์ที่ถูกต้อง');
   }
 
-  // Check if username is already taken
-  const lookupRef = doc(db, 'username_lookup', username);
-  const existingLookup = await getDoc(lookupRef);
-  if (existingLookup.exists()) {
-    throw new Error('Username นี้ถูกใช้งานแล้ว');
-  }
-
   try {
-    const cred = await createUserWithEmailAndPassword(auth, email, input.password);
+    // Check if username is already taken
+    const lookupRef = doc(db, 'username_lookup', username);
+    const existingLookup = await withTimeout(getDoc(lookupRef));
+    if (existingLookup.exists()) {
+      throw new Error('Username นี้ถูกใช้งานแล้ว');
+    }
+
+    const cred = await withTimeout(createUserWithEmailAndPassword(auth, email, input.password));
     const uid = cred.user.uid;
 
     try {
-      await setDoc(doc(db, 'users', uid), {
-        username,
-        email,
-        firstName,
-        lastName,
-        phone,
-        role: 'user',
-        status: 'pending',
-        createdAt: serverTimestamp(),
-        approvedAt: null,
-      });
-      await setDoc(lookupRef, { email, uid });
+      await withTimeout(
+        setDoc(doc(db, 'users', uid), {
+          username,
+          email,
+          firstName,
+          lastName,
+          phone,
+          role: 'user',
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          approvedAt: null,
+        })
+      );
+      await withTimeout(setDoc(lookupRef, { email, uid }));
     } catch (writeErr) {
       // Clean up auth user if Firestore write fails
       await cred.user.delete().catch(() => {});
@@ -190,21 +219,21 @@ export async function loginWithFirebase(identifier: string, password: string): P
     throw new Error('กรุณากรอก Username/อีเมล และรหัสผ่าน');
   }
 
-  let email = clean;
-  if (!clean.includes('@')) {
-    const lookupSnap = await getDoc(doc(db, 'username_lookup', clean));
-    if (!lookupSnap.exists()) {
-      throw new Error('Username/อีเมล หรือรหัสผ่านไม่ถูกต้อง');
-    }
-    email = String(lookupSnap.data().email ?? '');
-    if (!email) {
-      throw new Error('Username/อีเมล หรือรหัสผ่านไม่ถูกต้อง');
-    }
-  }
-
   try {
-    const cred = await signInWithEmailAndPassword(auth, email, password);
-    const profileSnap = await getDoc(doc(db, 'users', cred.user.uid));
+    let email = clean;
+    if (!clean.includes('@')) {
+      const lookupSnap = await withTimeout(getDoc(doc(db, 'username_lookup', clean)));
+      if (!lookupSnap.exists()) {
+        throw new Error('Username/อีเมล หรือรหัสผ่านไม่ถูกต้อง');
+      }
+      email = String(lookupSnap.data().email ?? '');
+      if (!email) {
+        throw new Error('Username/อีเมล หรือรหัสผ่านไม่ถูกต้อง');
+      }
+    }
+
+    const cred = await withTimeout(signInWithEmailAndPassword(auth, email, password));
+    const profileSnap = await withTimeout(getDoc(doc(db, 'users', cred.user.uid)));
     if (!profileSnap.exists()) {
       await signOut(auth);
       throw new Error('ไม่พบข้อมูลโปรไฟล์ผู้ใช้ในระบบ');

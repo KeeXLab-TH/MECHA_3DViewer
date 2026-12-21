@@ -58,10 +58,6 @@ export default defineConfig({
     watch: {
       ignored: ['**/public/step-files/**', '**/public/models/**', '**/step-wasm/target/**'],
     },
-    headers: {
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Cross-Origin-Embedder-Policy': 'require-corp',
-    },
   },
   preview: {
     host: true,
