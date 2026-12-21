@@ -1,0 +1,31 @@
+{
+  "name": "Initial 3D Viewer — Automation LAB",
+  "short_name": "Initial 3D",
+  "description": "เปิดดูโมเดล 3D จากไฟล์ STEP ได้ทันที บนมือถือและคอมพิวเตอร์",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#eef3fa",
+  "theme_color": "#0f2d5c",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo-mark.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo-full.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
