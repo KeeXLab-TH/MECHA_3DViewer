@@ -28,7 +28,7 @@ const DEFAULT_SETTINGS: ViewerSettings = {
   useStepColors: true,
   modelColor: '#94a3b8',
   edgeCreaseAngle: 22,
-  tolerance: 0.25,
+  tolerance: 0.5,
 };
 
 interface ActiveSource {

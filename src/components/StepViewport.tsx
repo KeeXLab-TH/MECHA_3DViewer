@@ -294,9 +294,9 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     modelGroup.add(mesh);
     meshRef.current = mesh;
 
-    // Sharp feature edge lines for CAD clarity (skip expensive EdgesGeometry on extreme >600k tri assemblies until requested)
+    // Sharp feature edge lines for CAD clarity (skip expensive EdgesGeometry on large >300k tri assemblies so viewport renders instantly)
     const edgesGeo =
-      model.metadata.triangleCount <= 600_000
+      model.metadata.triangleCount <= 300_000
         ? new THREE.EdgesGeometry(geometry, settings.edgeCreaseAngle)
         : new THREE.BufferGeometry();
     const edgesMat = new THREE.LineBasicMaterial({

@@ -24,7 +24,7 @@ truck-topology = "0.6"
 truck-modeling = "0.6"
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
 codegen-units = 1
 

@@ -134,14 +134,18 @@ async function main() {
   const stepFiles = fs
     .readdirSync(STEP_DIR, { withFileTypes: true })
     .filter((d) => d.isFile() && /\.(step|stp)$/i.test(d.name))
-    .map((d) => d.name)
+    .map((d) => ({
+      name: d.name,
+      mtimeMs: fs.statSync(path.join(STEP_DIR, d.name)).mtimeMs,
+    }))
     .sort((a, b) => {
-      // Put user's real STEP files ahead of example_* so user's model opens first!
-      const aEx = a.toLowerCase().startsWith('example_') ? 1 : 0;
-      const bEx = b.toLowerCase().startsWith('example_') ? 1 : 0;
+      // Put user's real STEP files ahead of example_*, and newest modified file first as default!
+      const aEx = a.name.toLowerCase().startsWith('example_') ? 1 : 0;
+      const bEx = b.name.toLowerCase().startsWith('example_') ? 1 : 0;
       if (aEx !== bEx) return aEx - bEx;
-      return a.localeCompare(b);
-    });
+      return b.mtimeMs - a.mtimeMs;
+    })
+    .map((d) => d.name);
 
   // Remove stale .s3dz files that no longer have a source STEP
   const expectedSlugs = new Set(stepFiles.map(makeSlug));
