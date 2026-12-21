@@ -21,6 +21,7 @@ import {
   listPublicModelIds,
   setModelPublicShare,
   updateUserAdmin,
+  updateUserPermissionsAdmin,
 } from '../lib/firebase';
 import { fmtBytes, fmtCompact } from '../utils/format';
 
@@ -76,6 +77,22 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, prebaked, o
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ดำเนินการไม่สำเร็จ');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const togglePermission = async (target: AuthUser, key: 'canImport' | 'canShare') => {
+    setBusyId(target.id);
+    setError(null);
+    const nextVal = !target[key];
+    try {
+      await updateUserPermissionsAdmin(target.id, { [key]: nextVal });
+      setUsers((prev) =>
+        prev.map((u) => (u.id === target.id ? { ...u, [key]: nextVal } : u))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'อัปเดตสิทธิ์ไม่สำเร็จ');
     } finally {
       setBusyId(null);
     }
@@ -303,6 +320,28 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, prebaked, o
                       <span>·</span>
                       <span>สมัครเมื่อ {new Date(u.createdAt).toLocaleString('th-TH')}</span>
                     </div>
+                    {u.status === 'approved' && u.role !== 'admin' && (
+                      <div className="admin-perm-row">
+                        <label className="perm-toggle">
+                          <input
+                            type="checkbox"
+                            checked={u.canImport}
+                            disabled={isBusy}
+                            onChange={() => void togglePermission(u, 'canImport')}
+                          />
+                          <span>อนุญาตให้นำเข้าไฟล์</span>
+                        </label>
+                        <label className="perm-toggle">
+                          <input
+                            type="checkbox"
+                            checked={u.canShare}
+                            disabled={isBusy}
+                            onChange={() => void togglePermission(u, 'canShare')}
+                          />
+                          <span>อนุญาตให้เปิดแชร์</span>
+                        </label>
+                      </div>
+                    )}
                   </div>
 
                   <div className="admin-user-actions">

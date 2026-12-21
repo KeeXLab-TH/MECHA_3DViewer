@@ -1,124 +1,461 @@
-import React from 'react';
-import { Box, Clock, FolderOpen, Sparkles, Trash2, Upload, Zap } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlignJustify,
+  Box,
+  Check,
+  Clock,
+  Copy,
+  FolderOpen,
+  Globe,
+  Grid2x2,
+  LayoutGrid,
+  LayoutList,
+  List,
+  Lock,
+  Monitor,
+  MoreVertical,
+  Rows3,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  Zap,
+} from 'lucide-react';
 import type { RecentEntry } from '../utils/modelCache';
 import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
 import { fmtBytes, fmtCompact, timeAgo } from '../utils/format';
 
+export type BrowserViewMode =
+  | 'extra-large'
+  | 'large'
+  | 'medium'
+  | 'small'
+  | 'list'
+  | 'details'
+  | 'tiles'
+  | 'content';
+
+const VIEW_MODE_STORAGE_KEY = 'initial-3d-viewer:browser-view-mode';
+
+const VIEW_OPTIONS: {
+  id: BrowserViewMode;
+  label: string;
+  en: string;
+  icon: React.ReactNode;
+}[] = [
+  { id: 'extra-large', label: 'ไอคอนใหญ่พิเศษ', en: 'Extra large icons', icon: <Monitor size={15} /> },
+  { id: 'large', label: 'ไอคอนใหญ่', en: 'Large icons', icon: <Square size={15} /> },
+  { id: 'medium', label: 'ไอคอนกลาง', en: 'Medium icons', icon: <LayoutGrid size={15} /> },
+  { id: 'small', label: 'ไอคอนเล็ก', en: 'Small icons', icon: <Grid2x2 size={15} /> },
+  { id: 'list', label: 'รายการ', en: 'List', icon: <List size={15} /> },
+  { id: 'details', label: 'รายละเอียด', en: 'Details', icon: <AlignJustify size={15} /> },
+  { id: 'tiles', label: 'ไทล์', en: 'Tiles', icon: <LayoutList size={15} /> },
+  { id: 'content', label: 'เนื้อหา', en: 'Content', icon: <Rows3 size={15} /> },
+];
+
 interface EmptyStateProps {
   dragging: boolean;
+  canImport: boolean;
+  canShare: boolean;
   recents: RecentEntry[];
   prebaked: PrebakedModelEntry[];
+  publicModelIds: Set<string>;
   onPickFile: () => void;
   onOpenSample: () => void;
   onOpenRecent: (e: RecentEntry) => void;
   onDeleteRecent: (e: RecentEntry) => void;
   onOpenPrebaked: (e: PrebakedModelEntry) => void;
+  onTogglePublicShare: (e: PrebakedModelEntry) => Promise<void>;
 }
 
 export const EmptyState: React.FC<EmptyStateProps> = ({
   dragging,
+  canImport,
+  canShare,
   recents,
   prebaked,
+  publicModelIds,
   onPickFile,
   onOpenSample,
   onOpenRecent,
   onDeleteRecent,
   onOpenPrebaked,
-}) => (
-  <div className="empty">
-    <div className="empty-inner">
-      <div className="hero">
-        <img src="/logo-full.png" alt="Initial Automation LAB" width={132} height={132} />
-        <h1 className="hero-title">Initial 3D Viewer</h1>
-        <p className="hero-sub">เปิดดูโมเดล 3D จากไฟล์ STEP ได้ทันที ไม่ต้องติดตั้งโปรแกรม</p>
+  onTogglePublicShare,
+}) => {
+  const [viewMode, setViewMode] = useState<BrowserViewMode>(() => {
+    try {
+      const saved = localStorage.getItem(VIEW_MODE_STORAGE_KEY) as BrowserViewMode | null;
+      if (saved && VIEW_OPTIONS.some((v) => v.id === saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return 'tiles';
+  });
+
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [openDotsKey, setOpenDotsKey] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  const changeViewMode = (next: BrowserViewMode) => {
+    setViewMode(next);
+    setCtxMenu(null);
+    try {
+      localStorage.setItem(VIEW_MODE_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (!ctxMenu && !openDotsKey) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.ctx-menu') || target?.closest('.dots-wrap')) return;
+      setCtxMenu(null);
+      setOpenDotsKey(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCtxMenu(null);
+        setOpenDotsKey(null);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu, openDotsKey]);
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setOpenDotsKey(null);
+    const menuW = 230;
+    const menuH = 330;
+    const x = Math.min(e.clientX, window.innerWidth - menuW - 12);
+    const y = Math.min(e.clientY, window.innerHeight - menuH - 12);
+    setCtxMenu({ x: Math.max(12, x), y: Math.max(12, y) });
+  };
+
+  const handleCopyLink = async (modelId: string) => {
+    const url = `${window.location.origin}/?model=${encodeURIComponent(modelId)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(modelId);
+      setTimeout(() => setCopiedId((prev) => (prev === modelId ? null : prev)), 1800);
+    } catch {
+      window.prompt('คัดลอกลิงก์แชร์สาธารณะ:', url);
+    }
+  };
+
+  const handleToggleShare = async (entry: PrebakedModelEntry) => {
+    setSharingId(entry.id);
+    try {
+      await onTogglePublicShare(entry);
+    } finally {
+      setSharingId(null);
+    }
+  };
+
+  const currentViewOption = VIEW_OPTIONS.find((v) => v.id === viewMode) ?? VIEW_OPTIONS[6];
+
+  return (
+    <div className="empty" onContextMenu={handleContextMenu}>
+      <div className="empty-inner">
+        <div className="hero">
+          <img src="/logo-full.png" alt="Initial Automation LAB" width={132} height={132} />
+          <h1 className="hero-title">Initial 3D Viewer</h1>
+          <p className="hero-sub">เปิดดูโมเดล 3D จากไฟล์ STEP ได้ทันที ไม่ต้องติดตั้งโปรแกรม</p>
+        </div>
+
+        {canImport ? (
+          <button
+            className={`dropzone ${dragging ? 'dragging' : ''}`}
+            onClick={onPickFile}
+            aria-label="เลือกไฟล์ STEP"
+          >
+            <div className="dropzone-icon">
+              <Upload size={30} strokeWidth={1.8} />
+            </div>
+            <h2>วางไฟล์ STEP ที่นี่ เพื่อเปิดดูได้ทันที</h2>
+            <p>
+              ลากไฟล์ <b>.step</b> / <b>.stp</b> มาวาง หรือ <u>คลิกเพื่อเลือกไฟล์</u>
+              <br />
+              ประมวลผลบนเครื่องคุณ ไม่อัปโหลดไฟล์ออกไปไหน
+            </p>
+            <div className="dropzone-actions">
+              <span className="btn primary lg">
+                <FolderOpen size={17} />
+                เลือกไฟล์
+              </span>
+            </div>
+          </button>
+        ) : (
+          <div className="dropzone disabled-box">
+            <div className="dropzone-icon muted-icon">
+              <Lock size={28} strokeWidth={1.8} />
+            </div>
+            <h2>โหมดเปิดดูอย่างเดียว (View Only)</h2>
+            <p>บัญชีของคุณไม่ได้รับสิทธิ์นำเข้าไฟล์ใหม่ สามารถเปิดดูโมเดลที่เผยแพร่ด้านล่างได้</p>
+          </div>
+        )}
+
+        {(recents.length > 0 || prebaked.length > 0) && (
+          <div className="recent-wrap" ref={wrapRef}>
+            <div className="browser-bar">
+              <span className="browser-hint">คลิกขวาที่รายการเพื่อเปลี่ยนมุมมอง</span>
+              <button
+                type="button"
+                className="view-switch-pill"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setCtxMenu({
+                    x: Math.min(rect.left, window.innerWidth - 240),
+                    y: Math.min(rect.bottom + 6, window.innerHeight - 340),
+                  });
+                }}
+              >
+                {currentViewOption.icon}
+                <span>มุมมอง: {currentViewOption.label}</span>
+              </button>
+            </div>
+
+            {recents.length > 0 && (
+              <>
+                <div className="section-label">
+                  <Clock size={13} /> เปิดล่าสุด · เปิดทันทีไม่ต้องรอ
+                </div>
+                {viewMode === 'details' && (
+                  <div className="details-header">
+                    <span>ชื่อไฟล์</span>
+                    <span>ขนาด</span>
+                    <span>สามเหลี่ยม</span>
+                    <span>อัปเดต</span>
+                    <span />
+                  </div>
+                )}
+                <div className={`browser-items mode-${viewMode}`}>
+                  {recents.map((r) => {
+                    const dotsKey = `recent:${r.key}`;
+                    const menuOpen = openDotsKey === dotsKey;
+                    return (
+                      <div key={r.key} className={`browser-card glass mode-${viewMode}`}>
+                        <button className="browser-main" onClick={() => onOpenRecent(r)}>
+                          <span className="browser-icon">
+                            <Zap size={viewMode === 'extra-large' ? 28 : viewMode === 'large' ? 22 : 16} />
+                          </span>
+                          <span className="browser-text">
+                            <span className="browser-name" title={r.name}>
+                              {r.name}
+                            </span>
+                            <span className="browser-sub">
+                              {fmtBytes(r.size)} · {fmtCompact(r.triangleCount)} สามเหลี่ยม · {timeAgo(r.savedAt)}
+                            </span>
+                          </span>
+                          {viewMode === 'details' && (
+                            <>
+                              <span className="detail-col">{fmtBytes(r.size)}</span>
+                              <span className="detail-col">{fmtCompact(r.triangleCount)}</span>
+                              <span className="detail-col">{timeAgo(r.savedAt)}</span>
+                            </>
+                          )}
+                        </button>
+                        <div className="dots-wrap">
+                          <button
+                            type="button"
+                            className={`dots-btn ${menuOpen ? 'active' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCtxMenu(null);
+                              setOpenDotsKey((prev) => (prev === dotsKey ? null : dotsKey));
+                            }}
+                            aria-label={`ตัวเลือกสำหรับ ${r.name}`}
+                            title="ตัวเลือกเพิ่มเติม"
+                          >
+                            <MoreVertical size={15} />
+                          </button>
+                          {menuOpen && (
+                            <div className="dots-menu glass" role="menu">
+                              <button
+                                className="dots-item"
+                                onClick={() => {
+                                  setOpenDotsKey(null);
+                                  onOpenRecent(r);
+                                }}
+                              >
+                                <Zap size={14} />
+                                <span>เปิดดูโมเดล</span>
+                              </button>
+                              <button
+                                className="dots-item danger"
+                                onClick={() => {
+                                  setOpenDotsKey(null);
+                                  onDeleteRecent(r);
+                                }}
+                              >
+                                <Trash2 size={14} />
+                                <span>ลบออกจากรายการ</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {prebaked.length > 0 && (
+              <>
+                <div className="section-label">
+                  <Box size={13} /> โมเดลที่เผยแพร่
+                </div>
+                {viewMode === 'details' && (
+                  <div className="details-header">
+                    <span>ชื่อไฟล์</span>
+                    <span>ขนาด</span>
+                    <span>สามเหลี่ยม</span>
+                    <span>สถานะแชร์</span>
+                    <span />
+                  </div>
+                )}
+                <div className={`browser-items mode-${viewMode}`}>
+                  {prebaked.map((p) => {
+                    const isPub = publicModelIds.has(p.id);
+                    const dotsKey = `prebaked:${p.id}`;
+                    const menuOpen = openDotsKey === dotsKey;
+                    const isSharing = sharingId === p.id;
+                    return (
+                      <div key={p.id} className={`browser-card glass mode-${viewMode}`}>
+                        <button className="browser-main" onClick={() => onOpenPrebaked(p)}>
+                          <span className="browser-icon alt">
+                            <Box size={viewMode === 'extra-large' ? 28 : viewMode === 'large' ? 22 : 16} />
+                          </span>
+                          <span className="browser-text">
+                            <span className="browser-name" title={p.name}>
+                              {p.name}
+                              {isPub && (
+                                <span className="pub-pill" title="เปิดแชร์สาธารณะอยู่">
+                                  <Globe size={11} /> สาธารณะ
+                                </span>
+                              )}
+                            </span>
+                            <span className="browser-sub">
+                              {fmtBytes(p.bakedSizeBytes)} · {fmtCompact(p.triangleCount)} สามเหลี่ยม
+                            </span>
+                          </span>
+                          {viewMode === 'details' && (
+                            <>
+                              <span className="detail-col">{fmtBytes(p.bakedSizeBytes)}</span>
+                              <span className="detail-col">{fmtCompact(p.triangleCount)}</span>
+                              <span className="detail-col">{isPub ? 'สาธารณะ' : 'ส่วนตัว'}</span>
+                            </>
+                          )}
+                        </button>
+                        <div className="dots-wrap">
+                          <button
+                            type="button"
+                            className={`dots-btn ${menuOpen ? 'active' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCtxMenu(null);
+                              setOpenDotsKey((prev) => (prev === dotsKey ? null : dotsKey));
+                            }}
+                            aria-label={`ตัวเลือกสำหรับ ${p.name}`}
+                            title="ตัวเลือกเพิ่มเติม"
+                          >
+                            <MoreVertical size={15} />
+                          </button>
+                          {menuOpen && (
+                            <div className="dots-menu glass" role="menu">
+                              <button
+                                className="dots-item"
+                                onClick={() => {
+                                  setOpenDotsKey(null);
+                                  onOpenPrebaked(p);
+                                }}
+                              >
+                                <Box size={14} />
+                                <span>เปิดดูโมเดล</span>
+                              </button>
+                              {canShare && (
+                                <>
+                                  <button
+                                    className="dots-item"
+                                    disabled={isSharing}
+                                    onClick={() => void handleToggleShare(p)}
+                                  >
+                                    {isPub ? <Lock size={14} /> : <Globe size={14} />}
+                                    <span>
+                                      {isSharing
+                                        ? 'กำลังบันทึก...'
+                                        : isPub
+                                          ? 'ปิดแชร์สาธารณะ'
+                                          : 'เปิดแชร์สาธารณะ'}
+                                    </span>
+                                  </button>
+                                  {isPub && (
+                                    <button
+                                      className="dots-item"
+                                      onClick={() => void handleCopyLink(p.id)}
+                                    >
+                                      {copiedId === p.id ? <Check size={14} /> : <Copy size={14} />}
+                                      <span>
+                                        {copiedId === p.id
+                                          ? 'คัดลอกลิงก์แล้ว'
+                                          : `คัดลอกลิงก์ (?model=${p.id})`}
+                                      </span>
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {canImport && (
+          <button className="link-btn" onClick={onOpenSample}>
+            <Sparkles size={14} /> ลองดูด้วยไฟล์ตัวอย่าง
+          </button>
+        )}
       </div>
 
-      <button
-        className={`dropzone ${dragging ? 'dragging' : ''}`}
-        onClick={onPickFile}
-        aria-label="เลือกไฟล์ STEP"
-      >
-        <div className="dropzone-icon">
-          <Upload size={30} strokeWidth={1.8} />
-        </div>
-        <h2>วางไฟล์ STEP ที่นี่ เพื่อเปิดดูได้ทันที</h2>
-        <p>
-          ลากไฟล์ <b>.step</b> / <b>.stp</b> มาวาง หรือ <u>คลิกเพื่อเลือกไฟล์</u>
-          <br />
-          ประมวลผลบนเครื่องคุณ ไม่อัปโหลดไฟล์ออกไปไหน
-        </p>
-        <div className="dropzone-actions">
-          <span className="btn primary lg">
-            <FolderOpen size={17} />
-            เลือกไฟล์
-          </span>
-        </div>
-      </button>
-
-      {(recents.length > 0 || prebaked.length > 0) && (
-        <div className="recent-wrap">
-          {recents.length > 0 && (
-            <>
-              <div className="section-label">
-                <Clock size={13} /> เปิดล่าสุด · เปิดทันทีไม่ต้องรอ
-              </div>
-              <div className="recent-grid">
-                {recents.map((r) => (
-                  <div key={r.key} className="recent-card glass">
-                    <button className="recent-main" onClick={() => onOpenRecent(r)}>
-                      <span className="recent-icon">
-                        <Zap size={16} />
-                      </span>
-                      <span className="recent-text">
-                        <span className="recent-name">{r.name}</span>
-                        <span className="recent-sub">
-                          {fmtBytes(r.size)} · {fmtCompact(r.triangleCount)} สามเหลี่ยม · {timeAgo(r.savedAt)}
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      className="recent-del"
-                      onClick={() => onDeleteRecent(r)}
-                      aria-label={`ลบ ${r.name} ออกจากรายการ`}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-
-          {prebaked.length > 0 && (
-            <>
-              <div className="section-label">
-                <Box size={13} /> โมเดลที่เผยแพร่
-              </div>
-              <div className="recent-grid">
-                {prebaked.map((p) => (
-                  <div key={p.id} className="recent-card glass">
-                    <button className="recent-main" onClick={() => onOpenPrebaked(p)}>
-                      <span className="recent-icon alt">
-                        <Box size={16} />
-                      </span>
-                      <span className="recent-text">
-                        <span className="recent-name">{p.name}</span>
-                        <span className="recent-sub">
-                          {fmtBytes(p.bakedSizeBytes)} · {fmtCompact(p.triangleCount)} สามเหลี่ยม
-                        </span>
-                      </span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
+      {ctxMenu && (
+        <div
+          className="ctx-menu glass"
+          role="menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          aria-label="มุมมองรายการไฟล์"
+        >
+          <div className="ctx-title">มุมมอง (View)</div>
+          {VIEW_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              className={`ctx-item ${viewMode === opt.id ? 'active' : ''}`}
+              role="menuitemradio"
+              aria-checked={viewMode === opt.id}
+              onClick={() => changeViewMode(opt.id)}
+            >
+              <span className="ctx-dot">{viewMode === opt.id ? '•' : ''}</span>
+              <span className="ctx-icon">{opt.icon}</span>
+              <span className="ctx-label">{opt.label}</span>
+              <span className="ctx-en">{opt.en}</span>
+            </button>
+          ))}
         </div>
       )}
-
-      <button className="link-btn" onClick={onOpenSample}>
-        <Sparkles size={14} /> ลองดูด้วยไฟล์ตัวอย่าง
-      </button>
     </div>
-  </div>
-);
+  );
+};

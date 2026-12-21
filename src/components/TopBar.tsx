@@ -176,7 +176,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        {user && (
+        {user && user.canImport && (
           <button className="btn primary" onClick={onPickFile}>
             <FolderOpen size={15} />
             <span>เปิดไฟล์</span>

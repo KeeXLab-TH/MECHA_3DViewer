@@ -11,7 +11,9 @@ import { AuthGate } from './components/AuthGate';
 import { AdminModal } from './components/AdminModal';
 import {
   isModelPubliclyShared,
+  listPublicModelIds,
   logoutFirebase,
+  setModelPublicShare,
   subscribeAuthProfile,
 } from './lib/firebase';
 import { SAMPLE_STEPS } from './samples/sampleSteps';
@@ -107,6 +109,7 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [recents, setRecents] = useState<RecentEntry[]>([]);
   const [prebaked, setPrebaked] = useState<PrebakedModelEntry[]>([]);
+  const [publicModelIds, setPublicModelIds] = useState<Set<string>>(new Set());
   const [activePrebakedId, setActivePrebakedId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [cameraCommand, setCameraCommand] = useState<{ preset: CameraPreset; seq: number } | null>(
@@ -196,6 +199,10 @@ export default function App() {
 
   const openFile = useCallback(
     async (file: File, tolerance = settings.tolerance) => {
+      if (authUser && !authUser.canImport) {
+        setError('บัญชีของคุณไม่ได้รับสิทธิ์นำเข้าไฟล์ใหม่');
+        return;
+      }
       const lower = file.name.toLowerCase();
       const isStep = lower.endsWith('.step') || lower.endsWith('.stp');
       const isBaked = lower.endsWith('.s3dz');
@@ -229,7 +236,7 @@ export default function App() {
       lastFileRef.current = file;
       parseWithWorker(file, { key, displayName: file.name, fileSizeBytes: file.size }, tolerance);
     },
-    [parseWithWorker, refreshRecents, settings.tolerance]
+    [authUser, parseWithWorker, refreshRecents, settings.tolerance]
   );
 
   const openRecent = useCallback(
@@ -426,15 +433,17 @@ export default function App() {
     (async () => {
       const wantedParam = new URLSearchParams(window.location.search).get('model')?.trim() ?? '';
 
-      const [initialRecents, manifest] = await Promise.all([
+      const [initialRecents, manifest, pubIds] = await Promise.all([
         listRecent(),
         fetch('/models/manifest.json', { cache: 'no-cache' })
           .then((r) => (r.ok ? (r.json() as Promise<PrebakedManifest>) : null))
           .catch(() => null),
+        listPublicModelIds(),
       ]);
 
       if (cancelled) return;
       setRecents(initialRecents);
+      setPublicModelIds(pubIds);
       const models = Array.isArray(manifest?.models) ? manifest.models : [];
       setPrebaked(models);
 
@@ -489,6 +498,7 @@ export default function App() {
 
   // ----- Whole-window drag & drop -----
   useEffect(() => {
+    if (!authUser?.canImport) return;
     const hasFiles = (e: DragEvent) => Boolean(e.dataTransfer?.types.includes('Files'));
     const onEnter = (e: DragEvent) => {
       if (!hasFiles(e)) return;
@@ -522,7 +532,7 @@ export default function App() {
       window.removeEventListener('dragover', onOver);
       window.removeEventListener('drop', onDrop);
     };
-  }, [openFile]);
+  }, [authUser, openFile]);
 
   const goHome = useCallback(() => {
     if (!authUser) {
@@ -577,6 +587,28 @@ export default function App() {
     []
   );
 
+  const togglePrebakedPublicShare = useCallback(
+    async (entry: PrebakedModelEntry) => {
+      if (!authUser || !authUser.canShare) {
+        setError('บัญชีของคุณไม่ได้รับสิทธิ์เปิดแชร์สาธารณะ');
+        return;
+      }
+      const nextPublic = !publicModelIds.has(entry.id);
+      try {
+        await setModelPublicShare(entry.id, entry.name, nextPublic, authUser.id);
+        setPublicModelIds((prev) => {
+          const next = new Set(prev);
+          if (nextPublic) next.add(entry.id);
+          else next.delete(entry.id);
+          return next;
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'เปลี่ยนสถานะการแชร์ไม่สำเร็จ');
+      }
+    },
+    [authUser, publicModelIds]
+  );
+
   const share = useCallback(async () => {
     const shareUrl = new URL(window.location.href);
     if (activePrebakedId) {
@@ -609,7 +641,7 @@ export default function App() {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       switch (e.key.toLowerCase()) {
         case 'o':
-          pickFile();
+          if (authUser.canImport) pickFile();
           break;
         case 'i':
           setInspectorOpen((v) => !v);
@@ -694,13 +726,17 @@ export default function App() {
       {!model && !loading && authUser && (
         <EmptyState
           dragging={dragging}
+          canImport={authUser.canImport}
+          canShare={authUser.canShare}
           recents={recents}
           prebaked={visiblePrebaked}
+          publicModelIds={publicModelIds}
           onPickFile={pickFile}
           onOpenSample={openSample}
           onOpenRecent={openRecent}
           onDeleteRecent={deleteRecent}
           onOpenPrebaked={(e) => void openPrebaked(e)}
+          onTogglePublicShare={togglePrebakedPublicShare}
         />
       )}
 
@@ -710,7 +746,7 @@ export default function App() {
         recents={recents}
         prebaked={visiblePrebaked}
         inspectorOpen={inspectorOpen}
-        canShare={Boolean(activePrebakedId)}
+        canShare={Boolean(activePrebakedId) && Boolean(authUser?.canShare)}
         copied={copied}
         onPickFile={pickFile}
         onOpenRecent={openRecent}
@@ -764,7 +800,10 @@ export default function App() {
         <AdminModal
           currentUser={authUser}
           prebaked={prebaked}
-          onClose={() => setAdminOpen(false)}
+          onClose={() => {
+            setAdminOpen(false);
+            void listPublicModelIds().then(setPublicModelIds);
+          }}
         />
       )}
 

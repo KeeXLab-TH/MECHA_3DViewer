@@ -5,11 +5,21 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isApprovedAdmin() {
+    function isApprovedUser() {
       return isSignedIn()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'approved';
+    }
+
+    function isApprovedAdmin() {
+      return isApprovedUser()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function canUserShare() {
+      return isApprovedUser()
+        && (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('canShare', true) == true);
     }
 
     // Username -> Email lookup for login (no personal profile fields stored here)
@@ -35,9 +45,11 @@ service cloud.firestore {
         && request.auth.uid == uid
         && request.resource.data.role == 'user'
         && request.resource.data.status == 'pending'
-        && request.resource.data.approvedAt == null;
+        && request.resource.data.approvedAt == null
+        && request.resource.data.get('canImport', true) == true
+        && request.resource.data.get('canShare', true) == true;
 
-      // Only approved admins can approve, reject, or change roles
+      // Only approved admins can approve, reject, or change roles/permissions
       allow update, delete: if isApprovedAdmin();
     }
 
@@ -45,7 +57,7 @@ service cloud.firestore {
     match /shared_models/{modelId} {
       allow get: if true;
       allow list: if isSignedIn();
-      allow create, update, delete: if isApprovedAdmin();
+      allow create, update, delete: if canUserShare();
     }
   }
 }

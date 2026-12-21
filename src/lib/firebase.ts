@@ -111,6 +111,8 @@ function mapUserDoc(uid: string, data: Record<string, unknown>): AuthUser {
     phone: String(data.phone ?? ''),
     role,
     status,
+    canImport: role === 'admin' || data.canImport !== false,
+    canShare: role === 'admin' || data.canShare !== false,
     createdAt: formatTs(data.createdAt),
     approvedAt: data.approvedAt ? formatTs(data.approvedAt) : null,
   };
@@ -193,6 +195,8 @@ export async function registerWithFirebase(input: {
           phone,
           role: 'user',
           status: 'pending',
+          canImport: true,
+          canShare: true,
           createdAt: serverTimestamp(),
           approvedAt: null,
         })
@@ -352,6 +356,18 @@ export async function updateUserAdmin(
         );
       }
     }
+  } catch (err) {
+    throw new Error(mapFirebaseError(err));
+  }
+}
+
+export async function updateUserPermissionsAdmin(
+  userId: string,
+  patch: { canImport?: boolean; canShare?: boolean }
+): Promise<void> {
+  const { db } = requireFirebase();
+  try {
+    await withTimeout(updateDoc(doc(db, 'users', userId), patch));
   } catch (err) {
     throw new Error(mapFirebaseError(err));
   }

@@ -10,6 +10,8 @@ export interface AuthUser {
   phone: string;
   role: UserRole;
   status: UserStatus;
+  canImport: boolean;
+  canShare: boolean;
   createdAt: string;
   approvedAt: string | null;
 }
