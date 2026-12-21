@@ -74,32 +74,33 @@ export const TopBar: React.FC<TopBarProps> = ({
   const hasMenu = recents.length > 0 || prebaked.length > 0;
 
   return (
-    <header className="topbar glass">
-      <button
-        type="button"
-        className="topbar-left topbar-brand-btn"
-        onClick={onGoHome}
-        title="กลับหน้าแรก"
-        aria-label="กลับหน้าแรก"
-      >
-        <div className="logo">
-          <img src="/logo-mark.png" alt="Initial Automation LAB" width={40} height={40} />
-        </div>
-        <div className="logo-text">
-          <strong>Initial 3D Viewer</strong>
-          <span>Automation LAB</span>
-        </div>
-      </button>
+    <>
+      <header className="topbar glass">
+        <button
+          type="button"
+          className="topbar-left topbar-brand-btn"
+          onClick={onGoHome}
+          title="กลับหน้าแรก"
+          aria-label="กลับหน้าแรก"
+        >
+          <div className="logo">
+            <img src="/logo-mark.png" alt="Initial Automation LAB" width={40} height={40} />
+          </div>
+          <div className="logo-text">
+            <strong>Initial 3D Viewer</strong>
+            <span>Automation LAB</span>
+          </div>
+        </button>
 
-      {model && (
-        <div className="file-chip" title={model.displayName}>
-          <span className="file-chip-name">{model.displayName}</span>
-          <span className="file-chip-meta">
-            {fmtCompact(model.metadata.triangleCount)} สามเหลี่ยม · {model.metadata.instancesCount} ชิ้นส่วน
-            {!user && sharedByName ? ` · แชร์โดย ${sharedByName}` : ''}
-          </span>
-        </div>
-      )}
+        {model && (
+          <div className="file-chip" title={model.displayName}>
+            <span className="file-chip-name">{model.displayName}</span>
+            <span className="file-chip-meta">
+              {fmtCompact(model.metadata.triangleCount)} สามเหลี่ยม · {model.metadata.instancesCount} ชิ้นส่วน
+              {!user && sharedByName ? ` · แชร์โดย ${sharedByName}` : ''}
+            </span>
+          </div>
+        )}
 
       <div className="topbar-right">
         {user && (
@@ -223,5 +224,22 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
     </header>
+
+      {model && (
+        <div className="mobile-model-pill glass">
+          <div className="mobile-model-name" title={model.displayName}>
+            {model.displayName}
+          </div>
+          <div className="mobile-model-meta">
+            <span>
+              {fmtCompact(model.metadata.triangleCount)} สามเหลี่ยม · {model.metadata.instancesCount} ชิ้นส่วน
+            </span>
+            {!user && sharedByName && (
+              <span className="shared-by-badge">แชร์โดย {sharedByName}</span>
+            )}
+          </div>
+        </div>
+      )}
+    </>
   );
 };

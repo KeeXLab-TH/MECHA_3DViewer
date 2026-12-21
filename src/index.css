@@ -245,6 +245,23 @@ button {
 .file-chip-meta {
   font-size: 12px;
   color: var(--text-3);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-model-pill {
+  display: none;
+}
+.shared-by-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--blue-deep);
+  font-weight: 700;
+  font-size: 11px;
 }
 
 /* ---------- Dropdown menu ---------- */
@@ -1284,6 +1301,45 @@ button {
   color: var(--text-2);
   white-space: nowrap;
 }
+@media (max-width: 760px) {
+  .topbar .file-chip {
+    display: none;
+  }
+  .mobile-model-pill {
+    position: absolute;
+    top: 72px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100% - 20px);
+    padding: 7px 14px;
+    border-radius: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    z-index: 24;
+    text-align: center;
+  }
+  .mobile-model-name {
+    font-weight: 700;
+    font-size: 13.5px;
+    color: var(--navy);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-model-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+}
+
 @media (max-width: 640px) {
   .details-header,
   .browser-card.mode-details .browser-main {
@@ -1962,6 +2018,45 @@ button {
     bottom: 76px;
     width: auto;
     max-height: 52vh;
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar .file-chip {
+    display: none;
+  }
+  .mobile-model-pill {
+    position: absolute;
+    top: 72px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100% - 20px);
+    padding: 7px 14px;
+    border-radius: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    z-index: 24;
+    text-align: center;
+  }
+  .mobile-model-name {
+    font-weight: 700;
+    font-size: 13.5px;
+    color: var(--navy);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-model-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--text-2);
   }
 }
 
