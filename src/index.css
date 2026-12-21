@@ -688,6 +688,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
 }
 .field span {
   font-size: 12.5px;
@@ -698,6 +699,8 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
+  min-width: 0;
   height: 40px;
   padding: 0 11px;
   border-radius: 11px;

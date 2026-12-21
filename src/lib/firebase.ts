@@ -47,6 +47,7 @@ export const isFirebaseConfigured = Boolean(
 let app: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
+let registrationInProgress = false;
 
 if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
@@ -170,6 +171,7 @@ export async function registerWithFirebase(input: {
     throw new Error('กรุณากรอกเบอร์โทรศัพท์ที่ถูกต้อง');
   }
 
+  registrationInProgress = true;
   try {
     // Check if username is already taken
     const lookupRef = doc(db, 'username_lookup', username);
@@ -209,6 +211,8 @@ export async function registerWithFirebase(input: {
     };
   } catch (err) {
     throw new Error(mapFirebaseError(err));
+  } finally {
+    registrationInProgress = false;
   }
 }
 
@@ -276,7 +280,7 @@ export function subscribeAuthProfile(
       unsubProfile = null;
     }
 
-    if (!fbUser) {
+    if (!fbUser || registrationInProgress) {
       onUpdate({ loading: false, user: null });
       return;
     }
