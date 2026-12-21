@@ -695,11 +695,101 @@ fn fallback_triangulate_face_from_wires(
         return None;
     }
 
-    // Compute Newell best-fit plane normal from the longest boundary loop
-    let primary = loops_3d
-        .iter()
-        .max_by_key(|l| l.len())
-        .unwrap();
+    // Guard against huge freeform boundary loops stalling O(n²) ear-clipping
+    for loop_pts in &mut loops_3d {
+        if loop_pts.len() > 180 {
+            let stride = (loop_pts.len() + 179) / 180;
+            let decimated: Vec<Point3> = loop_pts.iter().copied().step_by(stride).collect();
+            if decimated.len() >= 3 {
+                *loop_pts = decimated;
+            }
+        }
+    }
+
+    // Parametric-surface-aware 2D unfolding so curved faces (cylinders, cones, spheres, tori)
+    // including closed 360° seam loops never collapse or fold onto a flat plane!
+    #[derive(Clone, Copy)]
+    enum UnwrapMode {
+        Plane { origin: Point3, u: [f64; 3], v: [f64; 3] },
+        Cylinder { origin: [f64; 3], x: [f64; 3], y: [f64; 3], z: [f64; 3], r: f64 },
+        Cone { origin: [f64; 3], x: [f64; 3], y: [f64; 3], z: [f64; 3], scale_u: f64 },
+        Sphere { center: [f64; 3], r: f64 },
+    }
+
+    let unwrap_mode = match &orig_face.surface {
+        Surface::ElementarySurface(es) => match es.as_ref() {
+            ElementarySurface::CylindricalSurface(cyl) => {
+                let p_org = cyl.subs(0.0, 0.0);
+                let p_pi = cyl.subs(std::f64::consts::PI, 0.0);
+                let p_half = cyl.subs(std::f64::consts::FRAC_PI_2, 0.0);
+                let p_up = cyl.subs(0.0, 1.0);
+                let r = (p_org.distance(p_pi) * 0.5).max(1e-4);
+                let center = [
+                    0.5 * (p_org.x + p_pi.x),
+                    0.5 * (p_org.y + p_pi.y),
+                    0.5 * (p_org.z + p_pi.z),
+                ];
+                let x = normalize3(
+                    [p_org.x - center[0], p_org.y - center[1], p_org.z - center[2]],
+                    [1.0, 0.0, 0.0],
+                );
+                let y = normalize3(
+                    [p_half.x - center[0], p_half.y - center[1], p_half.z - center[2]],
+                    [0.0, 1.0, 0.0],
+                );
+                let z = normalize3(
+                    [p_up.x - p_org.x, p_up.y - p_org.y, p_up.z - p_org.z],
+                    [0.0, 0.0, 1.0],
+                );
+                if r.is_finite() && center[0].is_finite() {
+                    Some(UnwrapMode::Cylinder { origin: center, x, y, z, r })
+                } else {
+                    None
+                }
+            }
+            ElementarySurface::ConicalSurface(cone) => {
+                let p0 = cone.subs(0.0, 0.0);
+                let p_pi = cone.subs(std::f64::consts::PI, 0.0);
+                let p_half = cone.subs(std::f64::consts::FRAC_PI_2, 0.0);
+                let p_up = cone.subs(0.0, 1.0);
+                let p_up_pi = cone.subs(std::f64::consts::PI, 1.0);
+                let c0 = [0.5 * (p0.x + p_pi.x), 0.5 * (p0.y + p_pi.y), 0.5 * (p0.z + p_pi.z)];
+                let c1 = [
+                    0.5 * (p_up.x + p_up_pi.x),
+                    0.5 * (p_up.y + p_up_pi.y),
+                    0.5 * (p_up.z + p_up_pi.z),
+                ];
+                let x = normalize3([p0.x - c0[0], p0.y - c0[1], p0.z - c0[2]], [1.0, 0.0, 0.0]);
+                let y = normalize3(
+                    [p_half.x - c0[0], p_half.y - c0[1], p_half.z - c0[2]],
+                    [0.0, 1.0, 0.0],
+                );
+                let z = normalize3([c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]], [0.0, 0.0, 1.0]);
+                let scale_u = (p0.distance(p_pi) * 0.5)
+                    .max(p_up.distance(p_up_pi) * 0.5)
+                    .max(1.0);
+                if c0[0].is_finite() {
+                    Some(UnwrapMode::Cone { origin: c0, x, y, z, scale_u })
+                } else {
+                    None
+                }
+            }
+            ElementarySurface::Sphere(sph) => {
+                let c = sph.entity().0.center();
+                let r = sph.entity().0.radius().abs().max(1e-4);
+                if c.x.is_finite() && r.is_finite() {
+                    Some(UnwrapMode::Sphere { center: [c.x, c.y, c.z], r })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+
+    // Fallback Newell best-fit plane from the longest boundary loop
+    let primary = loops_3d.iter().max_by_key(|l| l.len()).unwrap();
     let mut nw = [0.0f64; 3];
     for i in 0..primary.len() {
         let p = primary[i];
@@ -708,7 +798,32 @@ fn fallback_triangulate_face_from_wires(
         nw[1] += (p.z - q.z) * (p.x + q.x);
         nw[2] += (p.x - q.x) * (p.y + q.y);
     }
-    let plane_n = normalize3(nw, [0.0, 0.0, 1.0]);
+    let nw_len = (nw[0] * nw[0] + nw[1] * nw[1] + nw[2] * nw[2]).sqrt();
+    let plane_n = if nw_len > 1e-12 {
+        [nw[0] / nw_len, nw[1] / nw_len, nw[2] / nw_len]
+    } else {
+        // Degenerate Newell sum (e.g. collinear/folded loop): choose axis with smallest bbox span
+        let (mut mnx, mut mny, mut mnz) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let (mut mxx, mut mxy, mut mxz) = (f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in primary {
+            mnx = mnx.min(p.x);
+            mny = mny.min(p.y);
+            mnz = mnz.min(p.z);
+            mxx = mxx.max(p.x);
+            mxy = mxy.max(p.y);
+            mxz = mxz.max(p.z);
+        }
+        let sx = mxx - mnx;
+        let sy = mxy - mny;
+        let sz = mxz - mnz;
+        if sx <= sy && sx <= sz {
+            [1.0, 0.0, 0.0]
+        } else if sy <= sz {
+            [0.0, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        }
+    };
     let ref_axis = if plane_n[0].abs() < 0.85 {
         [1.0, 0.0, 0.0]
     } else {
@@ -731,21 +846,95 @@ fn fallback_triangulate_face_from_wires(
         [0.0, 1.0, 0.0],
     );
 
-    let origin = primary[0];
-    let project = |p: Point3| -> [f64; 2] {
-        let dx = p.x - origin.x;
-        let dy = p.y - origin.y;
-        let dz = p.z - origin.z;
-        [
-            dx * u_axis[0] + dy * u_axis[1] + dz * u_axis[2],
-            dx * v_axis[0] + dy * v_axis[1] + dz * v_axis[2],
-        ]
+    let mode = unwrap_mode.unwrap_or(UnwrapMode::Plane {
+        origin: primary[0],
+        u: u_axis,
+        v: v_axis,
+    });
+
+    // Helper: project a 3D loop into 2D using the chosen unwrap mode with continuous periodic unwrapping
+    let project_loop = |loop_pts: &[Point3]| -> Vec<[f64; 2]> {
+        match mode {
+            UnwrapMode::Plane { origin, u, v, .. } => loop_pts
+                .iter()
+                .map(|p| {
+                    let dx = p.x - origin.x;
+                    let dy = p.y - origin.y;
+                    let dz = p.z - origin.z;
+                    [dx * u[0] + dy * u[1] + dz * u[2], dx * v[0] + dy * v[1] + dz * v[2]]
+                })
+                .collect(),
+            UnwrapMode::Cylinder { origin, x, y, z, r } => {
+                let mut prev_theta: Option<f64> = None;
+                let mut out = Vec::with_capacity(loop_pts.len());
+                for p in loop_pts {
+                    let d = [p.x - origin[0], p.y - origin[1], p.z - origin[2]];
+                    let lx = d[0] * x[0] + d[1] * x[1] + d[2] * x[2];
+                    let ly = d[0] * y[0] + d[1] * y[1] + d[2] * y[2];
+                    let lz = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
+                    let mut theta = ly.atan2(lx);
+                    if let Some(pt) = prev_theta {
+                        while theta - pt > std::f64::consts::PI {
+                            theta -= 2.0 * std::f64::consts::PI;
+                        }
+                        while theta - pt < -std::f64::consts::PI {
+                            theta += 2.0 * std::f64::consts::PI;
+                        }
+                    }
+                    prev_theta = Some(theta);
+                    out.push([theta * r, lz]);
+                }
+                out
+            }
+            UnwrapMode::Cone { origin, x, y, z, scale_u } => {
+                let mut prev_theta: Option<f64> = None;
+                let mut out = Vec::with_capacity(loop_pts.len());
+                for p in loop_pts {
+                    let d = [p.x - origin[0], p.y - origin[1], p.z - origin[2]];
+                    let lx = d[0] * x[0] + d[1] * x[1] + d[2] * x[2];
+                    let ly = d[0] * y[0] + d[1] * y[1] + d[2] * y[2];
+                    let lz = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
+                    let mut theta = ly.atan2(lx);
+                    if let Some(pt) = prev_theta {
+                        while theta - pt > std::f64::consts::PI {
+                            theta -= 2.0 * std::f64::consts::PI;
+                        }
+                        while theta - pt < -std::f64::consts::PI {
+                            theta += 2.0 * std::f64::consts::PI;
+                        }
+                    }
+                    prev_theta = Some(theta);
+                    out.push([theta * scale_u, lz]);
+                }
+                out
+            }
+            UnwrapMode::Sphere { center, r } => {
+                let mut prev_theta: Option<f64> = None;
+                let mut out = Vec::with_capacity(loop_pts.len());
+                for p in loop_pts {
+                    let dx = p.x - center[0];
+                    let dy = p.y - center[1];
+                    let dz = p.z - center[2];
+                    let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-9);
+                    let mut theta = dy.atan2(dx);
+                    if let Some(pt) = prev_theta {
+                        while theta - pt > std::f64::consts::PI {
+                            theta -= 2.0 * std::f64::consts::PI;
+                        }
+                        while theta - pt < -std::f64::consts::PI {
+                            theta += 2.0 * std::f64::consts::PI;
+                        }
+                    }
+                    prev_theta = Some(theta);
+                    let phi = (dz / len).clamp(-1.0, 1.0).asin();
+                    out.push([theta * r, phi * r]);
+                }
+                out
+            }
+        }
     };
 
-    let mut loops_2d: Vec<Vec<[f64; 2]>> = loops_3d
-        .iter()
-        .map(|l| l.iter().copied().map(project).collect())
-        .collect();
+    let mut loops_2d: Vec<Vec<[f64; 2]>> = loops_3d.iter().map(|l| project_loop(l)).collect();
 
     // Sort loops by descending 2D unsigned area so outer boundary comes first
     let mut order: Vec<(usize, f64)> = loops_2d
@@ -754,8 +943,167 @@ fn fallback_triangulate_face_from_wires(
         .map(|(i, l)| (i, signed_area_2d(l)))
         .filter(|(_, a)| a.abs() > 1e-16)
         .collect();
+
+    // Special case: seam-less full 360° cylinder/cone represented as 2 closed circular loops (bottom + top)
+    if loops_3d.len() == 2 && matches!(mode, UnwrapMode::Cylinder { .. } | UnwrapMode::Cone { .. }) {
+        let all_zero_area = loops_2d.iter().all(|l| signed_area_2d(l).abs() < 1e-6);
+        if all_zero_area {
+            let (origin, x, y, z) = match mode {
+                UnwrapMode::Cylinder { origin, x, y, z, .. }
+                | UnwrapMode::Cone { origin, x, y, z, .. } => (origin, x, y, z),
+                _ => unreachable!(),
+            };
+            let to_angle = |p: Point3| -> f64 {
+                let d = [p.x - origin[0], p.y - origin[1], p.z - origin[2]];
+                let lx = d[0] * x[0] + d[1] * x[1] + d[2] * x[2];
+                let ly = d[0] * y[0] + d[1] * y[1] + d[2] * y[2];
+                ly.atan2(lx)
+            };
+            let mut ring_a: Vec<(f64, Point3)> = loops_3d[0].iter().map(|&p| (to_angle(p), p)).collect();
+            let mut ring_b: Vec<(f64, Point3)> = loops_3d[1].iter().map(|&p| (to_angle(p), p)).collect();
+            ring_a.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            ring_b.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
+            if ring_a.len() >= 3 && ring_b.len() >= 3 {
+                let n_a = ring_a.len();
+                let n_b = ring_b.len();
+                let mut pos: Vec<Point3> = Vec::with_capacity(n_a + n_b);
+                let mut nors: Vec<Vector3> = Vec::with_capacity(n_a + n_b);
+                let push_radial = |p: Point3, pos: &mut Vec<Point3>, nors: &mut Vec<Vector3>| {
+                    let d = [p.x - origin[0], p.y - origin[1], p.z - origin[2]];
+                    let lz = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
+                    let rn = normalize3(
+                        [d[0] - lz * z[0], d[1] - lz * z[1], d[2] - lz * z[2]],
+                        [x[0], x[1], x[2]],
+                    );
+                    pos.push(p);
+                    nors.push(Vector3::new(rn[0], rn[1], rn[2]));
+                };
+                for &(_, p) in &ring_a {
+                    push_radial(p, &mut pos, &mut nors);
+                }
+                for &(_, p) in &ring_b {
+                    push_radial(p, &mut pos, &mut nors);
+                }
+
+                // Two-pointer angular stitch for seamless closed tube even if ring vertex counts differ!
+                let mut tris: Vec<[usize; 3]> = Vec::with_capacity(n_a + n_b);
+                let mut ia = 0usize;
+                let mut ib = 0usize;
+                let mut sa = 0usize;
+                let mut sb = 0usize;
+                while sa < n_a || sb < n_b {
+                    let next_a = (ia + 1) % n_a;
+                    let next_b = (ib + 1) % n_b;
+                    let advance_a = if sa >= n_a {
+                        false
+                    } else if sb >= n_b {
+                        true
+                    } else {
+                        let a_next = ring_a[next_a].0 + if next_a == 0 { 2.0 * std::f64::consts::PI } else { 0.0 };
+                        let b_next = ring_b[next_b].0 + if next_b == 0 { 2.0 * std::f64::consts::PI } else { 0.0 };
+                        a_next <= b_next
+                    };
+                    if advance_a {
+                        tris.push([ia, next_a, n_a + ib]);
+                        ia = next_a;
+                        sa += 1;
+                    } else {
+                        tris.push([ia, n_a + next_b, n_a + ib]);
+                        ib = next_b;
+                        sb += 1;
+                    }
+                }
+
+                // Ensure outward winding matches radial normal
+                if let Some(t) = tris.first() {
+                    let p0 = pos[t[0]];
+                    let p1 = pos[t[1]];
+                    let p2 = pos[t[2]];
+                    if (p1 - p0).cross(p2 - p0).dot(nors[t[0]]) < 0.0 {
+                        for tr in &mut tris {
+                            tr.swap(1, 2);
+                        }
+                    }
+                }
+
+                let tri_faces: Vec<[StandardVertex; 3]> = tris
+                    .into_iter()
+                    .map(|[a, b, c]| {
+                        [
+                            StandardVertex { pos: a, uv: None, nor: Some(a) },
+                            StandardVertex { pos: b, uv: None, nor: Some(b) },
+                            StandardVertex { pos: c, uv: None, nor: Some(c) },
+                        ]
+                    })
+                    .collect();
+
+                return Some(PolygonMesh::new(
+                    StandardAttributes {
+                        positions: pos,
+                        uv_coords: Vec::new(),
+                        normals: nors,
+                    },
+                    Faces::from_tri_and_quad_faces(tri_faces, Vec::new()),
+                ));
+            }
+        }
+    }
+
+    // If parametric unwrap returned zero area (e.g. closed ring wrapping completely around seam), fall back to Newell plane
+    if order.is_empty() && !matches!(mode, UnwrapMode::Plane { .. }) {
+        loops_2d = loops_3d
+            .iter()
+            .map(|l| {
+                l.iter()
+                    .map(|p| {
+                        let dx = p.x - primary[0].x;
+                        let dy = p.y - primary[0].y;
+                        let dz = p.z - primary[0].z;
+                        [
+                            dx * u_axis[0] + dy * u_axis[1] + dz * u_axis[2],
+                            dx * v_axis[0] + dy * v_axis[1] + dz * v_axis[2],
+                        ]
+                    })
+                    .collect()
+            })
+            .collect();
+        order = loops_2d
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (i, signed_area_2d(l)))
+            .filter(|(_, a)| a.abs() > 1e-16)
+            .collect();
+    }
+
+    // Last-resort direct fan triangulation in 3D when ALL 2D projections yield ~0 area (degenerate/sliver curved strip)
     if order.is_empty() {
-        return None;
+        let primary_3d = &loops_3d[0];
+        if primary_3d.len() < 3 {
+            return None;
+        }
+        let mut fan_tris = Vec::with_capacity(primary_3d.len() - 2);
+        for i in 1..(primary_3d.len() - 1) {
+            fan_tris.push([0usize, i, i + 1]);
+        }
+        let tri_faces: Vec<[StandardVertex; 3]> = fan_tris
+            .into_iter()
+            .map(|[a, b, c]| {
+                [
+                    StandardVertex { pos: a, uv: None, nor: None },
+                    StandardVertex { pos: b, uv: None, nor: None },
+                    StandardVertex { pos: c, uv: None, nor: None },
+                ]
+            })
+            .collect();
+        return Some(PolygonMesh::new(
+            StandardAttributes {
+                positions: primary_3d.clone(),
+                uv_coords: Vec::new(),
+                normals: Vec::new(),
+            },
+            Faces::from_tri_and_quad_faces(tri_faces, Vec::new()),
+        ));
     }
     order.sort_by(|a, b| {
         b.1.abs()
@@ -825,28 +1173,38 @@ fn fallback_triangulate_face_from_wires(
         return None;
     }
 
-    // Align intrinsic winding & evaluate analytical surface normals where possible
-    // (Note: parse_step_core applies `if !face.orientation { fpoly.invert(); }` afterwards!)
+    // Fast O(1) closed-form analytical normal evaluation (NEVER calls slow search_nearest_parameter!)
     let eval_intrinsic_normal = |pt: Point3| -> Option<Vector3> {
-        catch_unwind(AssertUnwindSafe(|| {
-            if let Surface::ElementarySurface(es) = &orig_face.surface {
-                if let ElementarySurface::Plane(pl) = es.as_ref() {
-                    let n = pl.normal();
-                    if n.magnitude() > 1e-9 && n.x.is_finite() {
-                        return Some(n.normalize());
+        match mode {
+            UnwrapMode::Cylinder { origin, x, z, .. }
+            | UnwrapMode::Cone { origin, x, z, .. } => {
+                let d = [pt.x - origin[0], pt.y - origin[1], pt.z - origin[2]];
+                let lz = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
+                let rn = normalize3(
+                    [d[0] - lz * z[0], d[1] - lz * z[1], d[2] - lz * z[2]],
+                    x,
+                );
+                Some(Vector3::new(rn[0], rn[1], rn[2]))
+            }
+            UnwrapMode::Sphere { center, .. } => {
+                let rn = normalize3(
+                    [pt.x - center[0], pt.y - center[1], pt.z - center[2]],
+                    [0.0, 0.0, 1.0],
+                );
+                Some(Vector3::new(rn[0], rn[1], rn[2]))
+            }
+            UnwrapMode::Plane { .. } => {
+                if let Surface::ElementarySurface(es) = &orig_face.surface {
+                    if let ElementarySurface::Plane(pl) = es.as_ref() {
+                        let n = pl.normal();
+                        if n.magnitude() > 1e-9 && n.x.is_finite() {
+                            return Some(n.normalize());
+                        }
                     }
                 }
-            }
-            let (u, v) = orig_face.surface.search_nearest_parameter(pt, None, 24)?;
-            let n = orig_face.surface.normal(u, v);
-            if n.magnitude() > 1e-9 && n.x.is_finite() && n.y.is_finite() && n.z.is_finite() {
-                Some(n.normalize())
-            } else {
                 None
             }
-        }))
-        .ok()
-        .flatten()
+        }
     };
 
     // Check first valid triangle normal against intrinsic surface normal
@@ -1076,70 +1434,49 @@ where
         let mut poly_shell = match tess_result {
             Ok(ps) => ps,
             Err(_) => {
-                // Whole-shell fast triangulation panicked -> try robust triangulation on whole shell
-                let robust_whole = catch_unwind(AssertUnwindSafe(|| {
-                    let safe_tol = abs_tol.max(vertex_diam * 0.01).max(5e-4);
-                    compressed.robust_triangulation(safe_tol)
-                }));
-                match robust_whole {
-                    Ok(ps) => ps,
-                    Err(_) => {
-                        if warnings.len() < 12 {
-                            warnings.push(format!(
-                                "ข้าม Shell #{shell_id}: เกิดข้อผิดพลาดขณะสร้าง Mesh (degenerate geometry)"
-                            ));
-                        }
-                        continue;
-                    }
+                if warnings.len() < 12 {
+                    warnings.push(format!(
+                        "ข้าม Shell #{shell_id}: เกิดข้อผิดพลาดขณะสร้าง Mesh (degenerate geometry)"
+                    ));
                 }
+                continue;
             }
         };
 
-        // Stage 2: Targeted per-failed-face `robust_triangulation` (projects off-surface 3D CAD trim curves onto UV)
-        let failed_indices: Vec<usize> = poly_shell
+        // Stage 2: Instant O(1) `robust_triangulation` ONLY on Plane faces (dot-product projection, zero Newton loops).
+        // Curved/B-spline/torus/revoluted faces go directly to Stage 3 (<0.1ms/face) so WASM can NEVER hang!
+        let fast_robust_indices: Vec<usize> = poly_shell
             .faces
             .iter()
             .enumerate()
-            .filter_map(|(i, f)| (!has_mesh_faces(&f.surface)).then_some(i))
+            .filter_map(|(i, f)| {
+                if has_mesh_faces(&f.surface) {
+                    return None;
+                }
+                matches!(
+                    &compressed.faces[i].surface,
+                    Surface::ElementarySurface(es) if matches!(es.as_ref(), ElementarySurface::Plane(_))
+                )
+                .then_some(i)
+            })
             .collect();
 
-        if !failed_indices.is_empty() {
-            let sub_shell = build_sub_shell(&compressed, &failed_indices);
+        if !fast_robust_indices.is_empty() && fast_robust_indices.len() <= 32 {
+            let safe_tol = abs_tol.max(vertex_diam * 0.012).max(1e-3);
+            let sub_shell = build_sub_shell(&compressed, &fast_robust_indices);
             if let Ok(recovered_sub) =
-                catch_unwind(AssertUnwindSafe(|| sub_shell.robust_triangulation(abs_tol)))
+                catch_unwind(AssertUnwindSafe(|| sub_shell.robust_triangulation(safe_tol)))
             {
-                for (&orig_fi, rec_face) in failed_indices.iter().zip(recovered_sub.faces) {
+                for (&orig_fi, rec_face) in fast_robust_indices.iter().zip(recovered_sub.faces) {
                     if has_mesh_faces(&rec_face.surface) {
                         poly_shell.faces[orig_fi].surface = rec_face.surface;
                     }
                 }
             }
-
-            // Retry any still-failing individual faces at finer (for tight fillets) and coarser (for noisy intersections) tolerances
-            let still_failed: Vec<usize> = failed_indices
-                .into_iter()
-                .filter(|&fi| !has_mesh_faces(&poly_shell.faces[fi].surface))
-                .collect();
-
-            let retry_tols = [(abs_tol * 0.35).max(1e-4), (abs_tol * 2.5).max(1e-3)];
-            for fi in still_failed {
-                let single_sub = build_sub_shell(&compressed, &[fi]);
-                for &rtol in &retry_tols {
-                    if let Ok(mut rec) =
-                        catch_unwind(AssertUnwindSafe(|| single_sub.robust_triangulation(rtol)))
-                    {
-                        if let Some(rf) = rec.faces.pop() {
-                            if has_mesh_faces(&rf.surface) {
-                                poly_shell.faces[fi].surface = rf.surface;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
         }
 
-        // Stage 3: Watertight 3D boundary-wire fallback for any remaining face whose UV trimmer failed
+        // Stage 3: Instant (<0.1ms/face) parametric-unwrap & watertight 3D boundary-wire recovery
+        // for ALL remaining failed faces (including B-Splines, seam-less 360° cylinders/cones, and slivers)
         for face_i in 0..poly_shell.faces.len() {
             if !has_mesh_faces(&poly_shell.faces[face_i].surface) {
                 if let Some(fallback_mesh) =

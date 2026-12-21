@@ -20,7 +20,7 @@ interface CameraAnimation {
   durationMs: number;
 }
 
-const CAD_POST_VERT = /* glsl */ `
+const FS_QUAD_VERT = /* glsl */ `
 out vec2 vUv;
 void main() {
   vUv = uv;
@@ -28,28 +28,20 @@ void main() {
 }
 `;
 
-// Single-pass linear-color + hardware-depth CAD enhancer:
-// 1. Multi-scale screen-space Cavity / Deep-Hole Ambient Occlusion (highlights blind holes, counterbores, slots, corners)
-// 2. Subtle screen-space depth-jump & normal-crease contour reinforcement (razor-sharp hole rims & ledges)
-// 3. Preserves bit-exact hardware gl_FragDepth so 3D CAD feature edges & helpers composite cleanly with zero z-fighting
-// 4. Preserves transparent alpha=0 background seamlessly over the studio CSS gradient
-const CAD_POST_FRAG = /* glsl */ `
+// Pass A: Pure Cavity / Deep-Hole Ambient Occlusion computed strictly from hardware DepthTexture.
+// ZERO blurring of the main image, ZERO dark outline smudge halos!
+// Flat open surfaces stay 1.0 (100% crisp & bright original PBR), while blind holes, counterbores,
+// slots, and internal corners receive progressive multi-scale occlusion darkening.
+const AO_FRAG = /* glsl */ `
 precision highp float;
 
 in vec2 vUv;
 out vec4 fragColor;
 
-uniform sampler2D tColor;
 uniform sampler2D tDepth;
 uniform vec2 uResolution;
-uniform float uCameraNear;
-uniform float uCameraFar;
 uniform mat4 uProjInverse;
 uniform float uAoStrength;
-uniform float uEdgeOpacity;
-uniform float uEnableAO;
-uniform float uShowContours;
-uniform float uExposure;
 
 const float PI = 3.14159265359;
 
@@ -59,13 +51,6 @@ vec3 getViewPos(vec2 uv, float depth) {
   return view.xyz / max(view.w, 1e-6);
 }
 
-float getLinearDepth(float depth) {
-  float z_n = depth * 2.0 - 1.0;
-  return (2.0 * uCameraNear * uCameraFar) /
-         max(uCameraFar + uCameraNear - z_n * (uCameraFar - uCameraNear), 1e-6);
-}
-
-// Interleaved gradient noise (smooth, non-blotchy spatial sampling pattern)
 float ign(vec2 p) {
   return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
@@ -98,187 +83,155 @@ vec3 computeNormal(vec2 uv, float cDepth, vec3 cPos, vec2 texel) {
   return len > 1e-8 ? n / len : vec3(0.0, 0.0, 1.0);
 }
 
-// ACES Filmic tone mapping (matches THREE.ACESFilmicToneMapping)
-vec3 acesFilm(vec3 x) {
-  x *= uExposure * 0.6;
-  const mat3 ACESInputMat = mat3(
-    0.59719, 0.07600, 0.02840,
-    0.35458, 0.90834, 0.13383,
-    0.04823, 0.01566, 0.83777
-  );
-  const mat3 ACESOutputMat = mat3(
-    1.60475, -0.10208, -0.00327,
-    -0.53108, 1.10813, -0.07276,
-    -0.07367, -0.00605, 1.07602
-  );
-  x = ACESInputMat * x;
-  vec3 a = x * (x + 0.0245786) - 0.000090537;
-  vec3 b = x * (0.983729 * x + 0.4329510) + 0.238081;
-  return clamp(ACESOutputMat * (a / b), 0.0, 1.0);
-}
-
-vec3 linearToSRGB(vec3 c) {
-  vec3 lo = c * 12.92;
-  vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
-  return mix(lo, hi, step(vec3(0.0031308), c));
-}
-
 void main() {
   float cDepth = texture(tDepth, vUv).r;
-  vec4 baseSample = texture(tColor, vUv);
-
-  // Empty background pixel -> preserve transparent radial studio gradient
-  if (cDepth >= 0.99999 || baseSample.a < 0.01) {
-    gl_FragDepth = 1.0;
-    fragColor = vec4(0.0);
+  if (cDepth >= 0.99999) {
+    fragColor = vec4(1.0, 1.0, 1.0, 0.0);
     return;
   }
-
-  gl_FragDepth = cDepth;
 
   vec2 texel = 1.0 / uResolution;
   vec3 viewPos = getViewPos(vUv, cDepth);
   float linZ = -viewPos.z;
   vec3 viewNorm = computeNormal(vUv, cDepth, viewPos, texel);
-
-  // Make normal face camera for double-sided CAD sheets
   if (dot(viewNorm, -viewPos) < 0.0) {
     viewNorm = -viewNorm;
   }
 
-  float ao = 1.0;
-  float cavityCrease = 0.0;
+  float rFine = linZ * 0.016;
+  float rWide = linZ * 0.068;
 
-  if (uEnableAO > 0.5) {
-    // World-space adaptive radii derived from view depth so zooming into a small M5 hole
-    // OR inspecting a deep housing pocket both show crisp, realistic depth darkening!
-    float rFine = linZ * 0.018;
-    float rWide = linZ * 0.072;
+  float pxFine = clamp(uResolution.y * 0.018, 5.0, 22.0);
+  float pxWide = clamp(uResolution.y * 0.052, 14.0, 62.0);
 
-    float pxScaleFine = clamp(uResolution.y * 0.020, 6.0, 26.0);
-    float pxScaleWide = clamp(uResolution.y * 0.056, 16.0, 68.0);
+  float jitter = ign(gl_FragCoord.xy) * PI * 2.0;
 
-    float angleJitter = ign(gl_FragCoord.xy) * PI * 2.0;
+  float occFine = 0.0;
+  float occWide = 0.0;
+  float wFine = 0.0;
+  float wWide = 0.0;
 
-    float occFine = 0.0;
-    float occWide = 0.0;
-    float wSumFine = 0.0;
-    float wSumWide = 0.0;
+  const int TAPS = 10;
+  for (int i = 0; i < TAPS; i++) {
+    float fi = float(i);
+    float frac = (fi + 0.5) / float(TAPS);
 
-    // 10-tap fine spiral (sharp contact corners, fillets, small bolt holes, chamfers)
-    const int TAPS_FINE = 10;
-    for (int i = 0; i < TAPS_FINE; i++) {
-      float fi = float(i);
-      float frac = (fi + 0.5) / float(TAPS_FINE);
-      float ang = angleJitter + fi * 2.39996323; // golden angle
-      vec2 dir = vec2(cos(ang), sin(ang));
-      vec2 sampleUv = clamp(vUv + dir * (texel * pxScaleFine * (0.25 + 0.75 * frac)), texel, 1.0 - texel);
-      float sDepth = texture(tDepth, sampleUv).r;
-      if (sDepth < 0.99999) {
-        vec3 sPos = getViewPos(sampleUv, sDepth);
-        vec3 diff = sPos - viewPos;
-        float dist = length(diff);
-        if (dist > 1e-5) {
-          float rangeCheck = smoothstep(0.0, 1.0, rFine / max(dist, rFine * 0.35));
-          float nDot = max(0.0, dot(viewNorm, diff / dist) - 0.12);
-          // Favor nearby closer surfaces (inside holes/corners) strongly
-          float closerBoost = diff.z > 0.0 ? 1.0 : 0.35;
-          occFine += nDot * rangeCheck * closerBoost;
-          wSumFine += 1.0;
-        }
+    // Fine crevices, chamfers, small tapped holes, contact fillets
+    float a1 = jitter + fi * 2.39996323;
+    vec2 uv1 = clamp(vUv + vec2(cos(a1), sin(a1)) * (texel * pxFine * (0.28 + 0.72 * frac)), texel, 1.0 - texel);
+    float d1 = texture(tDepth, uv1).r;
+    if (d1 < 0.99999) {
+      vec3 diff = getViewPos(uv1, d1) - viewPos;
+      float dist = length(diff);
+      if (dist > 1e-5) {
+        float rc = smoothstep(0.0, 1.0, rFine / max(dist, rFine * 0.4));
+        float nd = max(0.0, dot(viewNorm, diff / dist) - 0.16);
+        occFine += nd * rc * (diff.z > 0.0 ? 1.0 : 0.25);
+        wFine += 1.0;
       }
     }
 
-    // 10-tap wide spiral (deep blind holes, counterbores, slots, recessed pockets)
-    const int TAPS_WIDE = 10;
-    for (int i = 0; i < TAPS_WIDE; i++) {
-      float fi = float(i);
-      float frac = (fi + 0.5) / float(TAPS_WIDE);
-      float ang = angleJitter + 0.7 + fi * 2.39996323;
-      vec2 dir = vec2(cos(ang), sin(ang));
-      vec2 sampleUv = clamp(vUv + dir * (texel * pxScaleWide * (0.28 + 0.72 * frac)), texel, 1.0 - texel);
-      float sDepth = texture(tDepth, sampleUv).r;
-      if (sDepth < 0.99999) {
-        vec3 sPos = getViewPos(sampleUv, sDepth);
-        vec3 diff = sPos - viewPos;
-        float dist = length(diff);
-        if (dist > 1e-5) {
-          float rangeCheck = smoothstep(0.0, 1.0, rWide / max(dist, rWide * 0.3));
-          float nDot = max(0.0, dot(viewNorm, diff / dist) - 0.10);
-          // Deep cavity darkening when surrounded by walls closer to camera
-          float wallBoost = smoothstep(0.0, rWide * 0.35, diff.z);
-          occWide += nDot * rangeCheck * (0.45 + 0.85 * wallBoost);
-          wSumWide += 1.0;
-        }
+    // Wide pockets, deep blind holes, counterbores, interior ribs
+    float a2 = jitter + 0.9 + fi * 2.39996323;
+    vec2 uv2 = clamp(vUv + vec2(cos(a2), sin(a2)) * (texel * pxWide * (0.3 + 0.7 * frac)), texel, 1.0 - texel);
+    float d2 = texture(tDepth, uv2).r;
+    if (d2 < 0.99999) {
+      vec3 diff = getViewPos(uv2, d2) - viewPos;
+      float dist = length(diff);
+      if (dist > 1e-5) {
+        float rc = smoothstep(0.0, 1.0, rWide / max(dist, rWide * 0.35));
+        float nd = max(0.0, dot(viewNorm, diff / dist) - 0.14);
+        float wallBoost = smoothstep(0.0, rWide * 0.32, diff.z);
+        occWide += nd * rc * (0.35 + 0.9 * wallBoost);
+        wWide += 1.0;
       }
     }
-
-    float fAO = wSumFine > 0.0 ? clamp(occFine / (wSumFine * 0.42), 0.0, 1.0) : 0.0;
-    float wAO = wSumWide > 0.0 ? clamp(occWide / (wSumWide * 0.48), 0.0, 1.0) : 0.0;
-
-    float combined = clamp(fAO * 0.56 + wAO * 0.62, 0.0, 1.0);
-    // Slight curve boost so hole bottoms darken progressively with depth without muddying flat faces
-    ao = 1.0 - smoothstep(0.04, 0.92, combined) * (0.68 * uAoStrength);
-    ao = clamp(ao, 0.24, 1.0);
-
-    // Extra subtle internal crevice shadow directly below lip/corner transitions
-    cavityCrease = smoothstep(0.28, 0.88, fAO) * 0.22 * uAoStrength;
   }
 
-  float edgeMask = 0.0;
-  if (uShowContours > 0.5) {
-    // 1-px neighbor depth jump & normal crease detection for crisp hole rims & steps
-    vec2 stepUv = texel;
-    float dL = texture(tDepth, clamp(vUv - vec2(stepUv.x, 0.0), texel, 1.0 - texel)).r;
-    float dR = texture(tDepth, clamp(vUv + vec2(stepUv.x, 0.0), texel, 1.0 - texel)).r;
-    float dB = texture(tDepth, clamp(vUv - vec2(0.0, stepUv.y), texel, 1.0 - texel)).r;
-    float dT = texture(tDepth, clamp(vUv + vec2(0.0, stepUv.y), texel, 1.0 - texel)).r;
+  float fAO = wFine > 0.0 ? clamp(occFine / (wFine * 0.42), 0.0, 1.0) : 0.0;
+  float wAO = wWide > 0.0 ? clamp(occWide / (wWide * 0.46), 0.0, 1.0) : 0.0;
 
-    float zC = getLinearDepth(cDepth);
-    float zL = getLinearDepth(dL);
-    float zR = getLinearDepth(dR);
-    float zB = getLinearDepth(dB);
-    float zT = getLinearDepth(dT);
+  float combined = clamp(fAO * 0.52 + wAO * 0.64, 0.0, 1.0);
+  // Keep open flat surfaces at pure 1.0; progressively darken inside holes & corners
+  float ao = 1.0 - smoothstep(0.08, 0.94, combined) * (0.64 * uAoStrength);
+  ao = clamp(ao, 0.26, 1.0);
 
-    // Relative depth discontinuity (scale-invariant across close-up & overview zoom)
-    float dzX = abs(zR - zL) / max(zC, 1e-4);
-    float dzY = abs(zT - zB) / max(zC, 1e-4);
-    float lapZ = max(abs(zL + zR - 2.0 * zC), abs(zB + zT - 2.0 * zC)) / max(zC, 1e-4);
-    float depthJump = max(max(dzX, dzY) * 0.65, lapZ * 1.15);
+  fragColor = vec4(ao, ao, ao, 1.0);
+}
+`;
 
-    // Only highlight the foreground side of silhouettes / hole rims slightly strongly
-    float dEdge = smoothstep(0.018, 0.055, depthJump);
+// Pass B: Edge-preserving bilateral blur for silky-smooth, grain-free AO inside holes
+const AO_BLUR_FRAG = /* glsl */ `
+precision highp float;
 
-    // Fast 0-extra-fetch normal crease detection using already-sampled neighbor depths
-    vec3 pL = getViewPos(clamp(vUv - vec2(stepUv.x, 0.0), texel, 1.0 - texel), dL);
-    vec3 pR = getViewPos(clamp(vUv + vec2(stepUv.x, 0.0), texel, 1.0 - texel), dR);
-    vec3 pB = getViewPos(clamp(vUv - vec2(0.0, stepUv.y), texel, 1.0 - texel), dB);
-    vec3 pT = getViewPos(clamp(vUv + vec2(0.0, stepUv.y), texel, 1.0 - texel), dT);
+in vec2 vUv;
+out vec4 fragColor;
 
-    vec3 nRT = cross(pR - viewPos, pT - viewPos);
-    vec3 nLB = cross(viewPos - pL, viewPos - pB);
-    float lenRT = length(nRT);
-    float lenLB = length(nLB);
-    float nDiff = (lenRT > 1e-8 && lenLB > 1e-8)
-      ? 1.0 - abs(dot(nRT / lenRT, nLB / lenLB))
-      : 0.0;
-    float nEdge = smoothstep(0.14, 0.38, nDiff);
+uniform sampler2D tAo;
+uniform sampler2D tDepth;
+uniform vec2 uAoResolution;
+uniform float uCameraNear;
+uniform float uCameraFar;
 
-    edgeMask = clamp(max(dEdge * 0.68, nEdge * 0.52), 0.0, 1.0) * uEdgeOpacity;
+float linearDepth(float depth) {
+  float zn = depth * 2.0 - 1.0;
+  return (2.0 * uCameraNear * uCameraFar) /
+         max(uCameraFar + uCameraNear - zn * (uCameraFar - uCameraNear), 1e-6);
+}
+
+void main() {
+  float cDepth = texture(tDepth, vUv).r;
+  if (cDepth >= 0.99999) {
+    fragColor = vec4(1.0, 1.0, 1.0, 0.0);
+    return;
   }
 
-  // Slight cool blue-slate tint in occluded cavities mimics real indirect sky bounce in metal/CAD parts
-  vec3 aoTint = mix(vec3(0.76, 0.83, 0.94), vec3(1.0), ao);
-  vec3 shaded = baseSample.rgb * mix(vec3(ao), aoTint * ao, 0.42);
-  shaded *= (1.0 - cavityCrease);
+  float zC = linearDepth(cDepth);
+  float zThreshold = max(zC * 0.015, 0.05);
+  vec2 texel = 1.0 / uAoResolution;
 
-  vec3 displayColor = linearToSRGB(acesFilm(shaded));
+  float sum = 0.0;
+  float wSum = 0.0;
 
-  // Blend crisp dark navy CAD contour rim
-  vec3 contourColor = vec3(0.055, 0.14, 0.28);
-  displayColor = mix(displayColor, contourColor, edgeMask);
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 suv = clamp(vUv + vec2(float(x), float(y)) * texel * 1.35, texel, 1.0 - texel);
+      float sd = texture(tDepth, suv).r;
+      if (sd >= 0.99999) continue;
+      float dz = abs(linearDepth(sd) - zC);
+      float w = exp(-(dz * dz) / max(zThreshold * zThreshold, 1e-6));
+      if (x == 0 && y == 0) w *= 1.5;
+      sum += texture(tAo, suv).r * w;
+      wSum += w;
+    }
+  }
 
-  fragColor = vec4(displayColor, baseSample.a);
+  float ao = wSum > 0.0 ? sum / wSum : texture(tAo, vUv).r;
+  fragColor = vec4(ao, ao, ao, 1.0);
+}
+`;
+
+// Pass C: Multiply AO strictly onto solid geometry pixels on the razor-sharp MSAA framebuffer!
+// Transparent background (alpha=0) and non-occluded flat surfaces are left 100% untouched.
+const AO_BLEND_FRAG = /* glsl */ `
+precision highp float;
+
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D tAo;
+uniform sampler2D tDepth;
+
+void main() {
+  float cDepth = texture(tDepth, vUv).r;
+  if (cDepth >= 0.99999) {
+    discard;
+  }
+  float ao = texture(tAo, vUv).r;
+  // Subtle cool-blue indirect tint inside deep shadows matches CAD studio look
+  vec3 tint = mix(vec3(0.84, 0.89, 0.97), vec3(1.0), ao);
+  vec3 mult = mix(vec3(ao), ao * tint, 0.45);
+  fragColor = vec4(mult, 1.0);
 }
 `;
 
@@ -368,7 +321,7 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     }
   };
 
-  // Initialize Three.js scene & single-pass CAD depth/cavity post-processor once
+  // Initialize Three.js scene with NATIVE HARDWARE MSAA + Depth-Only Cavity AO Multiply
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -389,11 +342,11 @@ export const StepViewport: React.FC<StepViewportProps> = ({
       powerPreference: 'high-performance',
     });
     const isMobile = window.innerWidth < 768;
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, isMobile ? 2 : 2.5);
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.08;
     renderer.domElement.className = 'viewport-canvas';
     container.appendChild(renderer.domElement);
 
@@ -401,7 +354,7 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.42;
+    scene.environmentIntensity = 0.48;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -421,20 +374,20 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     };
     controls.addEventListener('start', onControlStart);
 
-    // Balanced studio CAD lighting: lower ambient so cavities/holes retain real contrast
-    const hemiLight = new THREE.HemisphereLight(0xf8fbff, 0x62748f, 0.52);
+    // Balanced studio CAD lighting: bright crisp faces + dark contrast inside blind holes
+    const hemiLight = new THREE.HemisphereLight(0xf8fbff, 0x697c99, 0.56);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.38);
     keyLight.position.set(1.2, 1.9, 1.3);
     scene.add(keyLight);
 
     // Camera-attached soft headlight illuminates the inside walls of whatever hole you orbit toward
-    const headlight = new THREE.DirectionalLight(0xf4f8ff, 0.78);
+    const headlight = new THREE.DirectionalLight(0xf5f9ff, 0.82);
     scene.add(headlight);
     headlightRef.current = headlight;
 
-    const fillLight = new THREE.DirectionalLight(0xa5cbff, 0.52);
+    const fillLight = new THREE.DirectionalLight(0xa5cbff, 0.55);
     fillLight.position.set(-1.6, 0.6, -1.0);
     scene.add(fillLight);
 
@@ -460,71 +413,135 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     helpersGroup.add(defaultAxes);
     axesRef.current = defaultAxes;
 
-    // Offscreen Color + Hardware Depth target for single-pass CAD Cavity/Hole AO + Contour
-    const rtWidth = Math.max(1, Math.floor(width * pixelRatio));
-    const rtHeight = Math.max(1, Math.floor(height * pixelRatio));
-    const depthTexture = new THREE.DepthTexture(rtWidth, rtHeight);
+    // Lightweight Depth-Only target + 0.75x silky-smooth AO targets (ZERO color-write loss, 100% MSAA main screen!)
+    const AO_SCALE = 0.75;
+    const calcSizes = (w: number, h: number, pr: number) => {
+      const rw = Math.max(1, Math.floor(w * pr));
+      const rh = Math.max(1, Math.floor(h * pr));
+      const aw = Math.max(1, Math.floor(rw * AO_SCALE));
+      const ah = Math.max(1, Math.floor(rh * AO_SCALE));
+      return { rw, rh, aw, ah };
+    };
+    const { aw, ah } = calcSizes(width, height, pixelRatio);
+
+    const depthTexture = new THREE.DepthTexture(aw, ah);
     depthTexture.format = THREE.DepthFormat;
     depthTexture.type = THREE.UnsignedIntType;
     depthTexture.minFilter = THREE.NearestFilter;
     depthTexture.magFilter = THREE.NearestFilter;
 
-    const supportsHalfFloatRT =
-      renderer.capabilities.isWebGL2 &&
-      (renderer.extensions.has('EXT_color_buffer_float') ||
-        renderer.extensions.has('EXT_color_buffer_half_float'));
-
-    const gBuffer = new THREE.WebGLRenderTarget(rtWidth, rtHeight, {
-      type: supportsHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    const depthTarget = new THREE.WebGLRenderTarget(aw, ah, {
+      type: THREE.UnsignedByteType,
       format: THREE.RGBAFormat,
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
       depthTexture,
       depthBuffer: true,
       stencilBuffer: false,
     });
 
-    const postScene = new THREE.Scene();
-    const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    const postMaterial = new THREE.ShaderMaterial({
+    const aoRawTarget = new THREE.WebGLRenderTarget(aw, ah, {
+      type: THREE.UnsignedByteType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
+
+    const aoBlurTarget = new THREE.WebGLRenderTarget(aw, ah, {
+      type: THREE.UnsignedByteType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+    });
+
+    const depthOnlyMaterial = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: true,
+      side: THREE.DoubleSide,
+    });
+
+    const quadGeo = new THREE.PlaneGeometry(2, 2);
+    const fsCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    const aoScene = new THREE.Scene();
+    const aoMat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
-      vertexShader: CAD_POST_VERT,
-      fragmentShader: CAD_POST_FRAG,
+      vertexShader: FS_QUAD_VERT,
+      fragmentShader: AO_FRAG,
       uniforms: {
-        tColor: { value: gBuffer.texture },
         tDepth: { value: depthTexture },
-        uResolution: { value: new THREE.Vector2(rtWidth, rtHeight) },
-        uCameraNear: { value: camera.near },
-        uCameraFar: { value: camera.far },
+        uResolution: { value: new THREE.Vector2(aw, ah) },
         uProjInverse: { value: new THREE.Matrix4() },
         uAoStrength: { value: settingsRef.current.aoStrength },
-        uEdgeOpacity: { value: settingsRef.current.edgeOpacity },
-        uEnableAO: { value: settingsRef.current.enableCavityAO ? 1.0 : 0.0 },
-        uShowContours: { value: settingsRef.current.displayMode === 'shaded-edges' ? 1.0 : 0.0 },
-        uExposure: { value: renderer.toneMappingExposure },
       },
-      depthTest: true,
-      depthWrite: true,
-      depthFunc: THREE.AlwaysDepth,
-      transparent: false,
+      depthTest: false,
+      depthWrite: false,
     });
-    const quadGeo = new THREE.PlaneGeometry(2, 2);
-    const postQuad = new THREE.Mesh(quadGeo, postMaterial);
-    postQuad.frustumCulled = false;
-    postScene.add(postQuad);
+    const aoQuad = new THREE.Mesh(quadGeo, aoMat);
+    aoQuad.frustumCulled = false;
+    aoScene.add(aoQuad);
+
+    const blurScene = new THREE.Scene();
+    const blurMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: FS_QUAD_VERT,
+      fragmentShader: AO_BLUR_FRAG,
+      uniforms: {
+        tAo: { value: aoRawTarget.texture },
+        tDepth: { value: depthTexture },
+        uAoResolution: { value: new THREE.Vector2(aw, ah) },
+        uCameraNear: { value: camera.near },
+        uCameraFar: { value: camera.far },
+      },
+      depthTest: false,
+      depthWrite: false,
+    });
+    const blurQuad = new THREE.Mesh(quadGeo, blurMat);
+    blurQuad.frustumCulled = false;
+    blurScene.add(blurQuad);
+
+    const blendScene = new THREE.Scene();
+    const blendMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: FS_QUAD_VERT,
+      fragmentShader: AO_BLEND_FRAG,
+      uniforms: {
+        tAo: { value: aoBlurTarget.texture },
+        tDepth: { value: depthTexture },
+      },
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.DstColorFactor,
+      blendDst: THREE.ZeroFactor,
+      blendEquationAlpha: THREE.AddEquation,
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.OneFactor,
+    });
+    const blendQuad = new THREE.Mesh(quadGeo, blendMat);
+    blendQuad.frustumCulled = false;
+    blendScene.add(blendQuad);
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = Math.max(1, Math.floor(entry.contentRect.width));
         const h = Math.max(1, Math.floor(entry.contentRect.height));
         const pr = renderer.getPixelRatio();
-        const rw = Math.max(1, Math.floor(w * pr));
-        const rh = Math.max(1, Math.floor(h * pr));
+        const sz = calcSizes(w, h, pr);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
-        gBuffer.setSize(rw, rh);
-        postMaterial.uniforms.uResolution.value.set(rw, rh);
+        depthTarget.setSize(sz.aw, sz.ah);
+        aoRawTarget.setSize(sz.aw, sz.ah);
+        aoBlurTarget.setSize(sz.aw, sz.ah);
+        aoMat.uniforms.uResolution.value.set(sz.aw, sz.ah);
+        blurMat.uniforms.uAoResolution.value.set(sz.aw, sz.ah);
       }
     });
     resizeObserver.observe(container);
@@ -561,12 +578,14 @@ export const StepViewport: React.FC<StepViewportProps> = ({
         .addScaledVector(tempRight, -0.32)
         .normalize();
 
-      const usePost =
-        Boolean(meshRef.current) &&
-        (cur.displayMode === 'shaded-edges' || cur.displayMode === 'shaded') &&
-        (cur.enableCavityAO || cur.displayMode === 'shaded-edges');
+      const mesh = meshRef.current;
+      const edgeLines = edgesRef.current;
+      const useAO =
+        Boolean(mesh) &&
+        cur.enableCavityAO &&
+        (cur.displayMode === 'shaded-edges' || cur.displayMode === 'shaded');
 
-      if (!usePost) {
+      if (!useAO) {
         renderer.autoClear = true;
         renderer.setRenderTarget(null);
         renderer.setClearColor(0x000000, 0);
@@ -574,37 +593,45 @@ export const StepViewport: React.FC<StepViewportProps> = ({
         return;
       }
 
-      // Pass 1: Render solid mesh ONLY into gBuffer (linear HDR color + exact hardware depth)
-      const edgeLines = edgesRef.current;
       const edgeWasVisible = edgeLines?.visible ?? false;
       const helpersWasVisible = helpersGroup.visible;
 
+      // 1. Fast depth-only pass of solid mesh ONLY (0.75x resolution, zero color writes)
       if (edgeLines) edgeLines.visible = false;
       helpersGroup.visible = false;
+      scene.overrideMaterial = depthOnlyMaterial;
 
       renderer.autoClear = true;
-      renderer.setRenderTarget(gBuffer);
-      renderer.setClearColor(0x000000, 0);
-      renderer.clear();
+      renderer.setRenderTarget(depthTarget);
+      renderer.clearDepth();
       renderer.render(scene, camera);
+      scene.overrideMaterial = null;
 
-      // Pass 2: Full-screen Cavity/Hole AO + Contour + Tone Mapping + bit-exact gl_FragDepth copy
-      postMaterial.uniforms.uCameraNear.value = camera.near;
-      postMaterial.uniforms.uCameraFar.value = camera.far;
-      postMaterial.uniforms.uProjInverse.value.copy(camera.projectionMatrixInverse);
-      postMaterial.uniforms.uAoStrength.value = cur.aoStrength;
-      postMaterial.uniforms.uEdgeOpacity.value = cur.edgeOpacity;
-      postMaterial.uniforms.uEnableAO.value = cur.enableCavityAO ? 1.0 : 0.0;
-      postMaterial.uniforms.uShowContours.value = cur.displayMode === 'shaded-edges' ? 1.0 : 0.0;
+      // 2. Compute multi-scale hole/cavity AO & depth-aware bilateral blur
+      aoMat.uniforms.uProjInverse.value.copy(camera.projectionMatrixInverse);
+      aoMat.uniforms.uAoStrength.value = cur.aoStrength;
+      renderer.setRenderTarget(aoRawTarget);
+      renderer.clearColor();
+      renderer.render(aoScene, fsCamera);
 
+      blurMat.uniforms.uCameraNear.value = camera.near;
+      blurMat.uniforms.uCameraFar.value = camera.far;
+      renderer.setRenderTarget(aoBlurTarget);
+      renderer.clearColor();
+      renderer.render(blurScene, fsCamera);
+
+      // 3. Render main solid mesh DIRECTLY to razor-sharp native HARDWARE MSAA screen framebuffer!
       renderer.setRenderTarget(null);
       renderer.setClearColor(0x000000, 0);
-      renderer.clear();
-      renderer.render(postScene, postCamera);
+      renderer.autoClear = true;
+      renderer.render(scene, camera);
 
-      // Pass 3: Render crisp 3D CAD feature edges & helpers directly on top with exact hardware depth testing
+      // 4. Multiply clean AO shadow map ONLY over solid geometry (preserves alpha=0 studio background!)
       renderer.autoClear = false;
-      const mesh = meshRef.current;
+      renderer.render(blendScene, fsCamera);
+
+      // 5. Render crisp 3D welded CAD feature edges & helpers directly on top with FULL native MSAA
+      // (edges are NEVER darkened or smudged by AO!)
       if (mesh) mesh.visible = false;
       if (edgeLines) edgeLines.visible = edgeWasVisible;
       helpersGroup.visible = helpersWasVisible;
@@ -624,9 +651,14 @@ export const StepViewport: React.FC<StepViewportProps> = ({
       envTarget.dispose();
       pmrem.dispose();
       depthTexture.dispose();
-      gBuffer.dispose();
+      depthTarget.dispose();
+      aoRawTarget.dispose();
+      aoBlurTarget.dispose();
+      depthOnlyMaterial.dispose();
       quadGeo.dispose();
-      postMaterial.dispose();
+      aoMat.dispose();
+      blurMat.dispose();
+      blendMat.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -717,8 +749,8 @@ export const StepViewport: React.FC<StepViewportProps> = ({
       color: useVertexColors ? new THREE.Color('#ffffff') : new THREE.Color(settings.modelColor),
       vertexColors: useVertexColors,
       metalness: 0.16,
-      roughness: 0.44,
-      envMapIntensity: 0.72,
+      roughness: 0.42,
+      envMapIntensity: 0.78,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: 1.5,
@@ -729,10 +761,9 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     modelGroup.add(mesh);
     meshRef.current = mesh;
 
-    // Placeholder line segments; populated immediately using welded CAD feature edge extractor
-    // (works cleanly on BOTH small parts and 2.5M+ triangle assemblies with ZERO facet clutter!)
+    // Razor-sharp welded 3D CAD feature edges (works on BOTH small parts and 2.5M+ triangle assemblies!)
     const edgesMat = new THREE.LineBasicMaterial({
-      color: 0x0c2142,
+      color: 0x0b1f3d,
       transparent: true,
       opacity: settings.edgeOpacity,
       depthTest: true,
@@ -742,7 +773,6 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     modelGroup.add(edgeLines);
     edgesRef.current = edgeLines;
 
-    // Compute bounds and scale helpers cleanly to match model units (mm / m / in)
     const box = geometry.boundingBox ? geometry.boundingBox.clone() : new THREE.Box3();
     const center = new THREE.Vector3();
     const size = new THREE.Vector3();
@@ -783,7 +813,6 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     applyVisualSettings(mesh, edgeLines, settings);
     animateCameraTo('iso', true);
 
-    // Extract welded CAD feature edges (hole rims, chamfers, pockets, silhouettes)
     rebuildEdgesAsync(model, settings.edgeCreaseAngle);
   }, [model]);
 
@@ -846,7 +875,7 @@ function applyVisualSettings(
       mat.opacity = 1;
       mat.depthWrite = true;
       edgeLines.visible = true;
-      edgeMat.color.setHex(0x0c2142);
+      edgeMat.color.setHex(0x0b1f3d);
       edgeMat.opacity = settings.edgeOpacity;
       break;
     case 'shaded':
