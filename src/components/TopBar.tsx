@@ -96,12 +96,16 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {model && (
           <div className="file-chip" title={model.displayName}>
-            <span className="file-chip-name">{model.displayName}</span>
+            <div className="file-chip-row">
+              <span className="file-chip-name">{model.displayName}</span>
+              {(sharedByName || isPublicView) && (
+                <span className="shared-by-badge">
+                  {sharedByName ? `แชร์โดย ${sharedByName}` : 'แชร์สาธารณะ'}
+                </span>
+              )}
+            </div>
             <span className="file-chip-meta">
               {fmtCompact(model.metadata.triangleCount)} สามเหลี่ยม · {model.metadata.instancesCount} ชิ้นส่วน
-              {(sharedByName || isPublicView) && (
-                <> · {sharedByName ? `แชร์โดย ${sharedByName}` : 'แชร์สาธารณะ'}</>
-              )}
             </span>
           </div>
         )}
@@ -231,19 +235,21 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {model && (
         <div className="mobile-model-pill glass">
-          <div className="mobile-model-name" title={model.displayName}>
-            {model.displayName}
-          </div>
-          <div className="mobile-model-meta">
-            <span>
-              {fmtCompact(model.metadata.triangleCount)} สามเหลี่ยม · {model.metadata.instancesCount} ชิ้นส่วน
+          <div className="mobile-model-top">
+            <span className="mobile-model-name" title={model.displayName}>
+              {model.displayName}
             </span>
-            {(sharedByName || isPublicView) && (
+            <span className="mobile-model-count">
+              {fmtCompact(model.metadata.triangleCount)} · {model.metadata.instancesCount} ชิ้น
+            </span>
+          </div>
+          {(sharedByName || isPublicView) && (
+            <div className="mobile-model-sharer">
               <span className="shared-by-badge">
                 {sharedByName ? `แชร์โดย ${sharedByName}` : 'แชร์สาธารณะ'}
               </span>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
     </>

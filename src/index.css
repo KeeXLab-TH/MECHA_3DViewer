@@ -227,12 +227,20 @@ button {
 .file-chip {
   flex: 1;
   min-width: 0;
-  max-width: 460px;
+  max-width: 520px;
   display: flex;
   flex-direction: column;
   align-items: center;
   line-height: 1.25;
   padding: 0 8px;
+}
+.file-chip-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
 }
 .file-chip-name {
   font-weight: 600;
@@ -2027,36 +2035,44 @@ button {
   }
   .mobile-model-pill {
     position: absolute;
-    top: 72px;
+    top: 68px;
     left: 50%;
     transform: translateX(-50%);
     max-width: calc(100% - 20px);
-    padding: 7px 14px;
-    border-radius: 14px;
+    padding: 5px 12px;
+    border-radius: 999px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
+    gap: 3px;
     z-index: 24;
     text-align: center;
   }
+  .mobile-model-top {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    max-width: 100%;
+    min-width: 0;
+  }
   .mobile-model-name {
     font-weight: 700;
-    font-size: 13.5px;
+    font-size: 12.5px;
     color: var(--navy);
-    max-width: 100%;
+    max-width: 190px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .mobile-model-meta {
+  .mobile-model-count {
+    font-size: 11px;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .mobile-model-sharer {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
     justify-content: center;
-    gap: 6px;
-    font-size: 11.5px;
-    color: var(--text-2);
   }
 }
 
@@ -2065,15 +2081,17 @@ button {
     top: 8px;
     left: 8px;
     right: 8px;
-    height: 56px;
+    height: 54px;
+    padding: 0 8px;
   }
   .logo {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     border-radius: 10px;
   }
   .logo-text strong {
-    font-size: 13.5px;
+    font-size: 13px;
+    white-space: nowrap;
   }
   .tool-dock {
     left: 8px;

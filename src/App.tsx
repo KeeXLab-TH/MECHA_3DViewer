@@ -445,12 +445,16 @@ export default function App() {
     (async () => {
       const wantedParam = new URLSearchParams(window.location.search).get('model')?.trim() ?? '';
 
+      const currentUserSummary = {
+        id: authUser.id,
+        fullName: `${authUser.firstName} ${authUser.lastName}`.trim() || authUser.username,
+      };
       const [initialRecents, manifest, pubMap] = await Promise.all([
         listRecent(),
         fetch('/models/manifest.json', { cache: 'no-cache' })
           .then((r) => (r.ok ? (r.json() as Promise<PrebakedManifest>) : null))
           .catch(() => null),
-        listPublicModelMap(),
+        listPublicModelMap(currentUserSummary),
       ]);
 
       if (cancelled) return;
@@ -840,7 +844,13 @@ export default function App() {
           prebaked={prebaked}
           onClose={() => {
             setAdminOpen(false);
-            void listPublicModelMap().then(setPublicModelMap);
+            if (authUser) {
+              void listPublicModelMap({
+                id: authUser.id,
+                fullName:
+                  `${authUser.firstName} ${authUser.lastName}`.trim() || authUser.username,
+              }).then(setPublicModelMap);
+            }
           }}
         />
       )}

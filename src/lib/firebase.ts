@@ -398,7 +398,10 @@ export async function isModelPubliclyShared(modelId: string): Promise<boolean> {
   return info.isPublic;
 }
 
-export async function listPublicModelMap(): Promise<Map<string, string | null>> {
+export async function listPublicModelMap(currentUser?: {
+  id: string;
+  fullName: string;
+}): Promise<Map<string, string | null>> {
   if (!dbInstance) return new Map();
   try {
     const snap = await withTimeout(getDocs(collection(dbInstance, 'shared_models')), 8000);
@@ -406,10 +409,17 @@ export async function listPublicModelMap(): Promise<Map<string, string | null>> 
     for (const d of snap.docs) {
       const data = d.data();
       if (data.isPublic === true) {
-        const name =
+        let name =
           typeof data.sharedByName === 'string' && data.sharedByName.trim()
             ? data.sharedByName.trim()
             : null;
+        // Auto-backfill sharedByName for models shared before this field existed
+        if (!name && currentUser && data.updatedBy === currentUser.id && currentUser.fullName) {
+          name = currentUser.fullName;
+          void updateDoc(doc(dbInstance, 'shared_models', d.id), {
+            sharedByName: currentUser.fullName,
+          }).catch(() => {});
+        }
         map.set(d.id, name);
       }
     }
