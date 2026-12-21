@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-21T09:16:39.452Z",
+  "generatedAt": "2026-12-21T09:22:30.000Z",
   "defaultModelId": "Assem_4S",
   "models": [
     {
@@ -11,17 +11,6 @@
       "triangleCount": 432689,
       "vertexCount": 470928,
       "instancesCount": 665,
-      "hasColors": true
-    },
-    {
-      "id": "Assem",
-      "name": "Assem.STEP",
-      "url": "/models/Assem.s3dz",
-      "bakedSizeBytes": 3927783,
-      "sourceSizeBytes": 58390692,
-      "triangleCount": 467717,
-      "vertexCount": 499151,
-      "instancesCount": 666,
       "hasColors": true
     },
     {
