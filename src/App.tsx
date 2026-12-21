@@ -61,6 +61,18 @@ interface PendingParse {
   fileSizeBytes: number;
 }
 
+function getModelUrlSlug(name: string): string {
+  return name.trim().replace(/\.(step|stp|s3dz)$/i, '');
+}
+
+function setModelUrlParam(name: string): void {
+  const slug = getModelUrlSlug(name);
+  if (!slug) return;
+  const url = new URL(window.location.href);
+  url.searchParams.set('model', slug);
+  window.history.replaceState({}, '', url.toString());
+}
+
 function clearModelUrlParam(): void {
   const url = new URL(window.location.href);
   if (url.searchParams.has('model')) {
@@ -125,9 +137,11 @@ export default function App() {
         setModel(parsed);
         setLoading(null);
         setError(null);
-        clearModelUrlParam();
         if (p?.key) {
+          setModelUrlParam(parsed.displayName);
           void putCached(p.key, parsed).then(refreshRecents);
+        } else {
+          clearModelUrlParam();
         }
       } else if (msg.type === 'error') {
         setLoading(null);
@@ -189,6 +203,7 @@ export default function App() {
           setModel(parsed);
           setActivePrebakedId(null);
           lastFileRef.current = null;
+          setModelUrlParam(file.name);
           void putCached(key, parsed).then(refreshRecents);
         } catch (e) {
           setError(`เปิดไฟล์ไม่ได้: ${String(e)}`);
@@ -207,7 +222,6 @@ export default function App() {
     async (entry: RecentEntry) => {
       const reqId = ++requestIdRef.current;
       setError(null);
-      clearModelUrlParam();
       setLoading({ title: entry.name, stage: 'กำลังโหลดจากความจำเครื่อง...', startedAt: Date.now() });
       const cached = await getCached(entry.key);
       if (reqId !== requestIdRef.current) return;
@@ -215,9 +229,11 @@ export default function App() {
         setModel(cached);
         setActivePrebakedId(null);
         lastFileRef.current = null;
+        setModelUrlParam(entry.name);
         void touchCached(entry.key).then(refreshRecents);
       } else {
         setError('ไม่พบข้อมูลที่บันทึกไว้ กรุณาเปิดไฟล์อีกครั้ง');
+        clearModelUrlParam();
         void deleteCached(entry.key).then(refreshRecents);
       }
       setLoading(null);
@@ -240,6 +256,7 @@ export default function App() {
       ) {
         setModel(null);
         lastFileRef.current = null;
+        clearModelUrlParam();
       }
     },
     [activePrebakedId, model]
@@ -326,13 +343,12 @@ export default function App() {
     return prebaked.filter((p) => !recentNames.has(normalizeModelName(p.name)));
   }, [prebaked, recents]);
 
-  // ----- Startup: auto-open most recently imported/opened file (or fallback to published default) -----
+  // ----- Startup: open only if URL specifies /?model=<name>; otherwise stay on normal home screen -----
   useEffect(() => {
     let cancelled = false;
 
     (async () => {
-      const wantedParam = new URLSearchParams(window.location.search).get('model');
-      const lastOpened = getLastOpened();
+      const wantedParam = new URLSearchParams(window.location.search).get('model')?.trim() ?? '';
 
       const [initialRecents, manifest] = await Promise.all([
         listRecent(),
@@ -346,69 +362,37 @@ export default function App() {
       const models = Array.isArray(manifest?.models) ? manifest.models : [];
       setPrebaked(models);
 
-      // 1. Explicit ?model=<id> in shared URL
-      if (wantedParam) {
-        const byParam = models.find((m) => m.id === wantedParam);
-        if (byParam) {
-          void openPrebaked(byParam, { remember: false, syncUrl: true });
-          return;
-        }
-      }
+      // No ?model= in URL -> show normal home screen (EmptyState)
+      if (!wantedParam) return;
 
-      // 2. Last model opened/imported by the user
-      if (lastOpened?.type === 'recent') {
-        const entry =
-          initialRecents.find((r) => r.key === lastOpened.key) ??
-          initialRecents.find(
-            (r) => normalizeModelName(r.name) === normalizeModelName(lastOpened.name)
-          );
-        if (entry) {
-          const cached = await getCached(entry.key);
-          if (cancelled) return;
-          if (cached) {
-            setModel(cached);
-            setActivePrebakedId(null);
-            return;
-          }
-        }
-      } else if (lastOpened?.type === 'prebaked') {
-        const replacedByRecent = initialRecents.find(
-          (r) => normalizeModelName(r.name) === normalizeModelName(lastOpened.name)
-        );
-        if (replacedByRecent) {
-          const cached = await getCached(replacedByRecent.key);
-          if (cancelled) return;
-          if (cached) {
-            setModel(cached);
-            setActivePrebakedId(null);
-            return;
-          }
-        }
-        const byLastPrebaked = models.find((m) => m.id === lastOpened.id);
-        if (byLastPrebaked) {
-          void openPrebaked(byLastPrebaked, { remember: false, syncUrl: false });
-          return;
-        }
-      }
+      const wantedNorm = normalizeModelName(wantedParam);
 
-      // 3. Newest imported file in IndexedDB
-      if (initialRecents.length > 0) {
-        const cached = await getCached(initialRecents[0].key);
+      // 1. Check imported recents first (so a newer local import with the same name wins)
+      const matchingRecent = initialRecents.find(
+        (r) => normalizeModelName(r.name) === wantedNorm || r.key === wantedNorm
+      );
+      if (matchingRecent) {
+        const cached = await getCached(matchingRecent.key);
         if (cancelled) return;
         if (cached) {
           setModel(cached);
           setActivePrebakedId(null);
+          setModelUrlParam(matchingRecent.name);
           return;
         }
       }
 
-      // 4. Default published model
-      if (models.length > 0) {
-        const fallback = models.find((m) => m.id === manifest?.defaultModelId) ?? models[0];
-        if (fallback) {
-          void openPrebaked(fallback, { remember: false, syncUrl: false });
-        }
+      // 2. Check published pre-baked models by id or file name (case-insensitive)
+      const matchingPrebaked = models.find(
+        (m) => normalizeModelName(m.id) === wantedNorm || normalizeModelName(m.name) === wantedNorm
+      );
+      if (matchingPrebaked) {
+        void openPrebaked(matchingPrebaked, { remember: false, syncUrl: true });
+        return;
       }
+
+      // Not found -> keep normal home screen with a clear notice
+      setError(`ไม่พบชิ้นงานชื่อ "${wantedParam}"`);
     })();
 
     return () => {
@@ -463,6 +447,16 @@ export default function App() {
       window.removeEventListener('drop', onDrop);
     };
   }, [openFile]);
+
+  const goHome = useCallback(() => {
+    requestIdRef.current += 1;
+    setModel(null);
+    setActivePrebakedId(null);
+    setLoading(null);
+    setError(null);
+    lastFileRef.current = null;
+    clearModelUrlParam();
+  }, []);
 
   // ----- Actions -----
   const pickFile = useCallback(() => fileInputRef.current?.click(), []);
@@ -598,6 +592,7 @@ export default function App() {
         onOpenPrebaked={(e) => void openPrebaked(e)}
         onToggleInspector={() => setInspectorOpen((v) => !v)}
         onShare={share}
+        onGoHome={goHome}
       />
 
       {model && (

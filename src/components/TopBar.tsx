@@ -18,6 +18,7 @@ interface TopBarProps {
   onOpenPrebaked: (entry: PrebakedModelEntry) => void;
   onToggleInspector: () => void;
   onShare: () => void;
+  onGoHome: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -33,6 +34,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenPrebaked,
   onToggleInspector,
   onShare,
+  onGoHome,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -50,7 +52,13 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="topbar glass">
-      <div className="topbar-left">
+      <button
+        type="button"
+        className="topbar-left topbar-brand-btn"
+        onClick={onGoHome}
+        title="กลับหน้าแรก"
+        aria-label="กลับหน้าแรก"
+      >
         <div className="logo">
           <img src="/logo-mark.png" alt="Initial Automation LAB" width={40} height={40} />
         </div>
@@ -58,7 +66,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <strong>Initial 3D Viewer</strong>
           <span>Automation LAB</span>
         </div>
-      </div>
+      </button>
 
       {model && (
         <div className="file-chip" title={model.displayName}>
