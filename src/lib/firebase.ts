@@ -373,14 +373,29 @@ export async function updateUserPermissionsAdmin(
   }
 }
 
-export async function isModelPubliclyShared(modelId: string): Promise<boolean> {
-  if (!dbInstance || !modelId) return false;
+export interface PublicShareInfo {
+  isPublic: boolean;
+  sharedByName: string | null;
+}
+
+export async function getPublicModelShareInfo(modelId: string): Promise<PublicShareInfo> {
+  if (!dbInstance || !modelId) return { isPublic: false, sharedByName: null };
   try {
     const snap = await withTimeout(getDoc(doc(dbInstance, 'shared_models', modelId)), 8000);
-    return snap.exists() && snap.data().isPublic === true;
+    if (!snap.exists()) return { isPublic: false, sharedByName: null };
+    const data = snap.data();
+    return {
+      isPublic: data.isPublic === true,
+      sharedByName: typeof data.sharedByName === 'string' && data.sharedByName.trim() ? data.sharedByName.trim() : null,
+    };
   } catch {
-    return false;
+    return { isPublic: false, sharedByName: null };
   }
+}
+
+export async function isModelPubliclyShared(modelId: string): Promise<boolean> {
+  const info = await getPublicModelShareInfo(modelId);
+  return info.isPublic;
 }
 
 export async function listPublicModelIds(): Promise<Set<string>> {
@@ -403,7 +418,8 @@ export async function setModelPublicShare(
   modelId: string,
   modelName: string,
   isPublic: boolean,
-  updatedByUid: string
+  updatedByUid: string,
+  sharedByName?: string
 ): Promise<void> {
   const { db } = requireFirebase();
   try {
@@ -412,6 +428,7 @@ export async function setModelPublicShare(
         isPublic,
         name: modelName,
         updatedBy: updatedByUid,
+        sharedByName: sharedByName ?? '',
         updatedAt: serverTimestamp(),
       })
     );

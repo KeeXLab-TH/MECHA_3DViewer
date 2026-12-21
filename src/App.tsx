@@ -11,7 +11,7 @@ import { AuthGate } from './components/AuthGate';
 import { AdminModal } from './components/AdminModal';
 import { ShareModal } from './components/ShareModal';
 import {
-  isModelPubliclyShared,
+  getPublicModelShareInfo,
   listPublicModelIds,
   logoutFirebase,
   setModelPublicShare,
@@ -53,7 +53,7 @@ const DEFAULT_SETTINGS: ViewerSettings = {
   autoRotate: false,
   useStepColors: true,
   modelColor: '#94a3b8',
-  edgeCreaseAngle: 26,
+  edgeCreaseAngle: 38,
   edgeOpacity: 0.88,
   enableCavityAO: true,
   aoStrength: 0.85,
@@ -96,6 +96,7 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [guestAllowed, setGuestAllowed] = useState(false);
+  const [guestSharedByName, setGuestSharedByName] = useState<string | null>(null);
   const [authGateNotice, setAuthGateNotice] = useState<string | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
 
@@ -382,6 +383,7 @@ export default function App() {
       setAuthUser(user);
       if (user) {
         setGuestAllowed(false);
+        setGuestSharedByName(null);
         setAuthGateNotice(null);
         setAuthChecking(false);
         return;
@@ -391,6 +393,7 @@ export default function App() {
       const wantedParam = new URLSearchParams(window.location.search).get('model')?.trim() ?? '';
       if (!wantedParam) {
         setGuestAllowed(false);
+        setGuestSharedByName(null);
         setAuthChecking(false);
         return;
       }
@@ -407,10 +410,11 @@ export default function App() {
               normalizeModelName(m.id) === wantedNorm || normalizeModelName(m.name) === wantedNorm
           );
           if (match) {
-            const isPub = await isModelPubliclyShared(match.id);
-            if (!cancelled && isPub) {
+            const shareInfo = await getPublicModelShareInfo(match.id);
+            if (!cancelled && shareInfo.isPublic) {
               setPrebaked(models);
               setGuestAllowed(true);
+              setGuestSharedByName(shareInfo.sharedByName);
               setAuthChecking(false);
               void openPrebaked(match, { remember: false, syncUrl: true });
               return;
@@ -418,6 +422,7 @@ export default function App() {
           }
           if (!cancelled) {
             setGuestAllowed(false);
+            setGuestSharedByName(null);
             setAuthGateNotice('โมเดลนี้ไม่ได้เปิดแชร์สาธารณะ กรุณาเข้าสู่ระบบเพื่อเปิดดู');
           }
         } catch {
@@ -600,8 +605,9 @@ export default function App() {
         return;
       }
       const nextPublic = !publicModelIds.has(modelId);
+      const sharerName = `${authUser.firstName} ${authUser.lastName}`.trim() || authUser.username;
       try {
-        await setModelPublicShare(modelId, modelName, nextPublic, authUser.id);
+        await setModelPublicShare(modelId, modelName, nextPublic, authUser.id, sharerName);
         setPublicModelIds((prev) => {
           const next = new Set(prev);
           if (nextPublic) next.add(modelId);
@@ -753,6 +759,7 @@ export default function App() {
 
       <TopBar
         user={authUser}
+        sharedByName={guestSharedByName}
         model={model}
         recents={recents}
         prebaked={visiblePrebaked}

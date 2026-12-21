@@ -102,8 +102,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, prebaked, o
     const nextPublic = !publicIds.has(model.id);
     setBusyId(model.id);
     setError(null);
+    const sharerName = `${currentUser.firstName} ${currentUser.lastName}`.trim() || currentUser.username;
     try {
-      await setModelPublicShare(model.id, model.name, nextPublic, currentUser.id);
+      await setModelPublicShare(model.id, model.name, nextPublic, currentUser.id, sharerName);
       setPublicIds((prev) => {
         const next = new Set(prev);
         if (nextPublic) next.add(model.id);

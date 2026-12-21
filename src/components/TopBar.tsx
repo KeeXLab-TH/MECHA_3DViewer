@@ -20,6 +20,7 @@ import { fmtBytes, fmtCompact, timeAgo } from '../utils/format';
 
 interface TopBarProps {
   user: AuthUser | null;
+  sharedByName?: string | null;
   model: ParsedStepModel | null;
   recents: RecentEntry[];
   prebaked: PrebakedModelEntry[];
@@ -40,6 +41,7 @@ interface TopBarProps {
 
 export const TopBar: React.FC<TopBarProps> = ({
   user,
+  sharedByName,
   model,
   recents,
   prebaked,
@@ -94,6 +96,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="file-chip-name">{model.displayName}</span>
           <span className="file-chip-meta">
             {fmtCompact(model.metadata.triangleCount)} สามเหลี่ยม · {model.metadata.instancesCount} ชิ้นส่วน
+            {!user && sharedByName ? ` · แชร์โดย ${sharedByName}` : ''}
           </span>
         </div>
       )}
