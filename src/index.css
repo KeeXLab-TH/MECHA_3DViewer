@@ -581,6 +581,12 @@ button {
 .swatch.active {
   box-shadow: 0 0 0 2px var(--blue);
 }
+.slider {
+  width: 100%;
+  accent-color: var(--blue);
+  cursor: pointer;
+  margin: 2px 0 4px;
+}
 .seg {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

@@ -6,8 +6,9 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use truck_meshalgo::prelude::*;
+use truck_polymesh::{Faces, PolylineCurve, StandardAttributes, StandardVertex};
 use truck_stepio::r#in::alias::{Conic3D, Curve3D, ElementarySurface, Surface};
-use truck_topology::compress::CompressedShell;
+use truck_topology::compress::{CompressedEdge, CompressedEdgeIndex, CompressedFace, CompressedShell};
 use wasm_bindgen::prelude::*;
 
 #[derive(Debug, Clone, Serialize)]
@@ -278,6 +279,647 @@ fn compute_shell_tolerance(
     target_tol.max(min_floor).min(strict_safe_max).max(1e-4)
 }
 
+fn has_mesh_faces(opt: &Option<PolygonMesh>) -> bool {
+    match opt {
+        Some(m) => {
+            !m.tri_faces().is_empty()
+                || !m.quad_faces().is_empty()
+                || !m.other_faces().is_empty()
+        }
+        None => false,
+    }
+}
+
+fn build_sub_shell(
+    shell: &CompressedShell<Point3, Curve3D, Surface>,
+    face_indices: &[usize],
+) -> CompressedShell<Point3, Curve3D, Surface> {
+    let mut edge_remap: HashMap<usize, usize> = HashMap::new();
+    let mut vert_remap: HashMap<usize, usize> = HashMap::new();
+    let mut sub_vertices: Vec<Point3> = Vec::new();
+    let mut sub_edges: Vec<CompressedEdge<Curve3D>> = Vec::new();
+    let mut sub_faces: Vec<CompressedFace<Surface>> = Vec::with_capacity(face_indices.len());
+
+    let mut map_vert = |vi: usize| -> usize {
+        if let Some(&mapped) = vert_remap.get(&vi) {
+            mapped
+        } else {
+            let new_vi = sub_vertices.len();
+            let pt = shell
+                .vertices
+                .get(vi)
+                .unwrap_or_else(Point3::origin);
+            sub_vertices.push(pt);
+            vert_remap.insert(vi, new_vi);
+            new_vi
+        }
+    };
+
+    for &fi in face_indices {
+        let orig_face = &shell.faces[fi];
+        let mut new_boundaries: Vec<Vec<CompressedEdgeIndex>> =
+            Vec::with_capacity(orig_face.boundaries.len());
+
+        for wire in &orig_face.boundaries {
+            let mut new_wire: Vec<CompressedEdgeIndex> = Vec::with_capacity(wire.len());
+            for edge_idx in wire {
+                let Some(orig_edge) = shell.edges.get(edge_idx.index) else {
+                    continue;
+                };
+                let mapped_ei = if let Some(&existing_ei) = edge_remap.get(&edge_idx.index) {
+                    existing_ei
+                } else {
+                    let v0 = map_vert(orig_edge.vertices.0);
+                    let v1 = map_vert(orig_edge.vertices.1);
+                    let new_ei = sub_edges.len();
+                    sub_edges.push(CompressedEdge {
+                        vertices: (v0, v1),
+                        curve: orig_edge.curve.clone(),
+                    });
+                    edge_remap.insert(edge_idx.index, new_ei);
+                    new_ei
+                };
+                new_wire.push(CompressedEdgeIndex {
+                    index: mapped_ei,
+                    orientation: edge_idx.orientation,
+                });
+            }
+            if !new_wire.is_empty() {
+                new_boundaries.push(new_wire);
+            }
+        }
+
+        sub_faces.push(CompressedFace {
+            boundaries: new_boundaries,
+            orientation: orig_face.orientation,
+            surface: orig_face.surface.clone(),
+        });
+    }
+
+    CompressedShell {
+        vertices: sub_vertices,
+        edges: sub_edges,
+        faces: sub_faces,
+    }
+}
+
+#[inline]
+fn cross2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+fn signed_area_2d(poly: &[[f64; 2]]) -> f64 {
+    let n = poly.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for i in 0..n {
+        let p = poly[i];
+        let q = poly[(i + 1) % n];
+        sum += p[0] * q[1] - q[0] * p[1];
+    }
+    0.5 * sum
+}
+
+fn point_in_poly_2d(pt: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut j = n - 1;
+    for i in 0..n {
+        let pi = poly[i];
+        let pj = poly[j];
+        if ((pi[1] > pt[1]) != (pj[1] > pt[1]))
+            && (pt[0] < (pj[0] - pi[0]) * (pt[1] - pi[1]) / (pj[1] - pi[1] + 1e-30) + pi[0])
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+#[inline]
+fn point_in_tri_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
+    let c1 = cross2d(a, b, p);
+    let c2 = cross2d(b, c, p);
+    let c3 = cross2d(c, a, p);
+    c1 >= -1e-11 && c2 >= -1e-11 && c3 >= -1e-11
+}
+
+fn bridge_hole_into_outer(
+    outer_2d: &mut Vec<[f64; 2]>,
+    outer_3d: &mut Vec<Point3>,
+    hole_2d: &[[f64; 2]],
+    hole_3d: &[Point3],
+) {
+    if hole_2d.len() < 3 || outer_2d.len() < 3 {
+        return;
+    }
+
+    // Find rightmost vertex of the hole
+    let mut h_idx = 0usize;
+    for (i, p) in hole_2d.iter().enumerate().skip(1) {
+        if p[0] > hole_2d[h_idx][0] {
+            h_idx = i;
+        }
+    }
+    let hx = hole_2d[h_idx][0];
+    let hy = hole_2d[h_idx][1];
+
+    // Shoot +X ray from (hx, hy) to find closest outer edge intersection
+    let n_out = outer_2d.len();
+    let mut best_ix = f64::INFINITY;
+    let mut cand_outer_idx: Option<usize> = None;
+
+    for i in 0..n_out {
+        let a = outer_2d[i];
+        let b = outer_2d[(i + 1) % n_out];
+        if (a[1] > hy) == (b[1] > hy) {
+            // Check exact horizontal hit
+            if (a[1] - hy).abs() < 1e-11 && a[0] >= hx && a[0] < best_ix {
+                best_ix = a[0];
+                cand_outer_idx = Some(i);
+            }
+            continue;
+        }
+        // Downward segment crossing y = hy bounds interior on left for CCW outer loop
+        let t = (hy - a[1]) / (b[1] - a[1]);
+        let ix = a[0] + t * (b[0] - a[0]);
+        if ix >= hx - 1e-11 && ix < best_ix {
+            best_ix = ix;
+            cand_outer_idx = Some(if a[0] > b[0] { i } else { (i + 1) % n_out });
+        }
+    }
+
+    let mut m_idx = match cand_outer_idx {
+        Some(idx) => idx,
+        None => {
+            // Fallback: closest outer vertex to the right (or overall closest)
+            (0..n_out)
+                .min_by(|&i, &j| {
+                    let da = (outer_2d[i][0] - hx).hypot(outer_2d[i][1] - hy);
+                    let db = (outer_2d[j][0] - hx).hypot(outer_2d[j][1] - hy);
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .unwrap_or(0)
+        }
+    };
+
+    // Ensure no reflex outer vertex lies strictly inside triangle (H, I, M)
+    if best_ix.is_finite() {
+        let h_pt = [hx, hy];
+        let i_pt = [best_ix, hy];
+        let m_pt = outer_2d[m_idx];
+        let mut best_angle = f64::INFINITY;
+
+        for k in 0..n_out {
+            if k == m_idx {
+                continue;
+            }
+            let prev = outer_2d[(k + n_out - 1) % n_out];
+            let curr = outer_2d[k];
+            let next = outer_2d[(k + 1) % n_out];
+            // Reflex check in CCW outer ring
+            if cross2d(prev, curr, next) < 0.0 {
+                let inside = if cross2d(h_pt, i_pt, m_pt) >= 0.0 {
+                    point_in_tri_2d(curr, h_pt, i_pt, m_pt)
+                } else {
+                    point_in_tri_2d(curr, h_pt, m_pt, i_pt)
+                };
+                if inside {
+                    let angle = (curr[1] - hy).abs().atan2((curr[0] - hx).max(1e-12));
+                    if angle < best_angle {
+                        best_angle = angle;
+                        m_idx = k;
+                    }
+                }
+            }
+        }
+    }
+
+    // Splice outer[0..=m_idx] + hole[h_idx..] + hole[0..=h_idx] + outer[m_idx..]
+    let mut new_2d = Vec::with_capacity(outer_2d.len() + hole_2d.len() + 2);
+    let mut new_3d = Vec::with_capacity(outer_3d.len() + hole_3d.len() + 2);
+
+    new_2d.extend_from_slice(&outer_2d[..=m_idx]);
+    new_3d.extend_from_slice(&outer_3d[..=m_idx]);
+
+    for offset in 0..=hole_2d.len() {
+        let hi = (h_idx + offset) % hole_2d.len();
+        new_2d.push(hole_2d[hi]);
+        new_3d.push(hole_3d[hi]);
+    }
+
+    new_2d.extend_from_slice(&outer_2d[m_idx..]);
+    new_3d.extend_from_slice(&outer_3d[m_idx..]);
+
+    *outer_2d = new_2d;
+    *outer_3d = new_3d;
+}
+
+fn earclip_simple_polygon_2d(pts_2d: &[[f64; 2]]) -> Vec<[usize; 3]> {
+    let n = pts_2d.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let mut ring: Vec<usize> = (0..n).collect();
+
+    // Collapse consecutive coincident 2D points
+    let mut cleaned: Vec<usize> = Vec::with_capacity(ring.len());
+    for &idx in &ring {
+        if let Some(&last_idx) = cleaned.last() {
+            let a = pts_2d[last_idx];
+            let b = pts_2d[idx];
+            if (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-11 {
+                continue;
+            }
+        }
+        cleaned.push(idx);
+    }
+    while cleaned.len() >= 2 {
+        let a = pts_2d[cleaned[0]];
+        let b = pts_2d[*cleaned.last().unwrap()];
+        if (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-11 {
+            cleaned.pop();
+        } else {
+            break;
+        }
+    }
+    ring = cleaned;
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+
+    let mut tris: Vec<[usize; 3]> = Vec::with_capacity(ring.len() - 2);
+    let mut guard = ring.len() * ring.len() + 16;
+
+    while ring.len() > 3 && guard > 0 {
+        guard -= 1;
+        let m = ring.len();
+        let mut clipped = false;
+
+        // Pass 1: strict ear test; Pass 2: relaxed ear test for bridge seams / collinear points
+        for pass in 0..2 {
+            let eps = if pass == 0 { 1e-12 } else { -1e-9 };
+            for i in 0..m {
+                let ip = ring[(i + m - 1) % m];
+                let ic = ring[i];
+                let inx = ring[(i + 1) % m];
+                let a = pts_2d[ip];
+                let b = pts_2d[ic];
+                let c = pts_2d[inx];
+
+                let area2 = cross2d(a, b, c);
+                if area2 <= eps {
+                    continue;
+                }
+
+                let mut has_point_inside = false;
+                if area2 > 1e-12 {
+                    for &ik in &ring {
+                        if ik == ip || ik == ic || ik == inx {
+                            continue;
+                        }
+                        let p = pts_2d[ik];
+                        // Ignore bridge duplicate vertices that share exact coordinates with a, b, or c
+                        if (p[0] - a[0]).hypot(p[1] - a[1]) < 1e-10
+                            || (p[0] - b[0]).hypot(p[1] - b[1]) < 1e-10
+                            || (p[0] - c[0]).hypot(p[1] - c[1]) < 1e-10
+                        {
+                            continue;
+                        }
+                        if point_in_tri_2d(p, a, b, c) {
+                            has_point_inside = true;
+                            break;
+                        }
+                    }
+                }
+
+                if !has_point_inside {
+                    if area2.abs() > 1e-16 {
+                        tris.push([ip, ic, inx]);
+                    }
+                    ring.remove(i);
+                    clipped = true;
+                    break;
+                }
+            }
+            if clipped {
+                break;
+            }
+        }
+
+        // Pass 3: guaranteed termination fallback for self-intersecting warped 3D projections
+        if !clipped {
+            let mut best_i = 0usize;
+            let mut best_area = f64::NEG_INFINITY;
+            for i in 0..m {
+                let ip = ring[(i + m - 1) % m];
+                let ic = ring[i];
+                let inx = ring[(i + 1) % m];
+                let area2 = cross2d(pts_2d[ip], pts_2d[ic], pts_2d[inx]);
+                if area2 > best_area {
+                    best_area = area2;
+                    best_i = i;
+                }
+            }
+            let ip = ring[(best_i + m - 1) % m];
+            let ic = ring[best_i];
+            let inx = ring[(best_i + 1) % m];
+            if best_area.abs() > 1e-16 {
+                tris.push([ip, ic, inx]);
+            }
+            ring.remove(best_i);
+        }
+    }
+
+    if ring.len() == 3 {
+        let area2 = cross2d(pts_2d[ring[0]], pts_2d[ring[1]], pts_2d[ring[2]]);
+        if area2.abs() > 1e-16 {
+            tris.push([ring[0], ring[1], ring[2]]);
+        }
+    }
+
+    tris
+}
+
+/// Watertight 3D boundary-wire fallback tessellator for faces whose UV-domain trimming
+/// fails in `truck-meshalgo` (e.g. periodic seam crossings, singular poles, sliver faces).
+/// Uses the already-discretized 3D edge polylines so shared edges remain seamless!
+fn fallback_triangulate_face_from_wires(
+    orig_face: &CompressedFace<Surface>,
+    discretized_edges: &[CompressedEdge<PolylineCurve<Point3>>],
+) -> Option<PolygonMesh> {
+    let mut loops_3d: Vec<Vec<Point3>> = Vec::new();
+
+    for wire in &orig_face.boundaries {
+        let mut pts: Vec<Point3> = Vec::new();
+        for edge_idx in wire {
+            let poly = &discretized_edges.get(edge_idx.index)?.curve;
+            if poly.is_empty() {
+                continue;
+            }
+            if edge_idx.orientation {
+                for &pt in poly.iter() {
+                    if !pt.x.is_finite() || !pt.y.is_finite() || !pt.z.is_finite() {
+                        continue;
+                    }
+                    if pts.last().map_or(true, |last: &Point3| last.distance(pt) > 1e-8) {
+                        pts.push(pt);
+                    }
+                }
+            } else {
+                for &pt in poly.iter().rev() {
+                    if !pt.x.is_finite() || !pt.y.is_finite() || !pt.z.is_finite() {
+                        continue;
+                    }
+                    if pts.last().map_or(true, |last: &Point3| last.distance(pt) > 1e-8) {
+                        pts.push(pt);
+                    }
+                }
+            }
+        }
+        while pts.len() >= 2 && pts[0].distance(*pts.last().unwrap()) <= 1e-7 {
+            pts.pop();
+        }
+        if pts.len() >= 3 {
+            loops_3d.push(pts);
+        }
+    }
+
+    if loops_3d.is_empty() {
+        return None;
+    }
+
+    // Compute Newell best-fit plane normal from the longest boundary loop
+    let primary = loops_3d
+        .iter()
+        .max_by_key(|l| l.len())
+        .unwrap();
+    let mut nw = [0.0f64; 3];
+    for i in 0..primary.len() {
+        let p = primary[i];
+        let q = primary[(i + 1) % primary.len()];
+        nw[0] += (p.y - q.y) * (p.z + q.z);
+        nw[1] += (p.z - q.z) * (p.x + q.x);
+        nw[2] += (p.x - q.x) * (p.y + q.y);
+    }
+    let plane_n = normalize3(nw, [0.0, 0.0, 1.0]);
+    let ref_axis = if plane_n[0].abs() < 0.85 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u_axis = normalize3(
+        [
+            ref_axis[1] * plane_n[2] - ref_axis[2] * plane_n[1],
+            ref_axis[2] * plane_n[0] - ref_axis[0] * plane_n[2],
+            ref_axis[0] * plane_n[1] - ref_axis[1] * plane_n[0],
+        ],
+        [1.0, 0.0, 0.0],
+    );
+    let v_axis = normalize3(
+        [
+            plane_n[1] * u_axis[2] - plane_n[2] * u_axis[1],
+            plane_n[2] * u_axis[0] - plane_n[0] * u_axis[2],
+            plane_n[0] * u_axis[1] - plane_n[1] * u_axis[0],
+        ],
+        [0.0, 1.0, 0.0],
+    );
+
+    let origin = primary[0];
+    let project = |p: Point3| -> [f64; 2] {
+        let dx = p.x - origin.x;
+        let dy = p.y - origin.y;
+        let dz = p.z - origin.z;
+        [
+            dx * u_axis[0] + dy * u_axis[1] + dz * u_axis[2],
+            dx * v_axis[0] + dy * v_axis[1] + dz * v_axis[2],
+        ]
+    };
+
+    let mut loops_2d: Vec<Vec<[f64; 2]>> = loops_3d
+        .iter()
+        .map(|l| l.iter().copied().map(project).collect())
+        .collect();
+
+    // Sort loops by descending 2D unsigned area so outer boundary comes first
+    let mut order: Vec<(usize, f64)> = loops_2d
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i, signed_area_2d(l)))
+        .filter(|(_, a)| a.abs() > 1e-16)
+        .collect();
+    if order.is_empty() {
+        return None;
+    }
+    order.sort_by(|a, b| {
+        b.1.abs()
+            .partial_cmp(&a.1.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let outer_idx = order[0].0;
+    if order[0].1 < 0.0 {
+        loops_2d[outer_idx].reverse();
+        loops_3d[outer_idx].reverse();
+    }
+
+    let mut outer_2d = loops_2d[outer_idx].clone();
+    let mut outer_3d = loops_3d[outer_idx].clone();
+
+    let mut holes: Vec<(f64, Vec<[f64; 2]>, Vec<Point3>)> = Vec::new();
+    let mut extra_islands: Vec<(Vec<[f64; 2]>, Vec<Point3>)> = Vec::new();
+
+    for &(li, area) in order.iter().skip(1) {
+        let mut l2 = loops_2d[li].clone();
+        let mut l3 = loops_3d[li].clone();
+        if point_in_poly_2d(l2[0], &outer_2d) {
+            // Hole inside outer loop must be CW (negative signed area)
+            if area > 0.0 {
+                l2.reverse();
+                l3.reverse();
+            }
+            let max_x = l2.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+            holes.push((max_x, l2, l3));
+        } else {
+            // Separate outer island must be CCW (positive signed area)
+            if area < 0.0 {
+                l2.reverse();
+                l3.reverse();
+            }
+            extra_islands.push((l2, l3));
+        }
+    }
+
+    holes.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    for (_, h2, h3) in &holes {
+        bridge_hole_into_outer(&mut outer_2d, &mut outer_3d, h2, h3);
+    }
+
+    let mut all_positions: Vec<Point3> = Vec::new();
+    let mut all_tris: Vec<[usize; 3]> = Vec::new();
+
+    let mut add_island = |island_2d: &[[f64; 2]], island_3d: &[Point3]| {
+        let tris = earclip_simple_polygon_2d(island_2d);
+        if tris.is_empty() {
+            return;
+        }
+        let base = all_positions.len();
+        all_positions.extend_from_slice(island_3d);
+        for t in tris {
+            all_tris.push([base + t[0], base + t[1], base + t[2]]);
+        }
+    };
+
+    add_island(&outer_2d, &outer_3d);
+    for (isl_2d, isl_3d) in &extra_islands {
+        add_island(isl_2d, isl_3d);
+    }
+
+    if all_tris.is_empty() {
+        return None;
+    }
+
+    // Align intrinsic winding & evaluate analytical surface normals where possible
+    // (Note: parse_step_core applies `if !face.orientation { fpoly.invert(); }` afterwards!)
+    let eval_intrinsic_normal = |pt: Point3| -> Option<Vector3> {
+        catch_unwind(AssertUnwindSafe(|| {
+            if let Surface::ElementarySurface(es) = &orig_face.surface {
+                if let ElementarySurface::Plane(pl) = es.as_ref() {
+                    let n = pl.normal();
+                    if n.magnitude() > 1e-9 && n.x.is_finite() {
+                        return Some(n.normalize());
+                    }
+                }
+            }
+            let (u, v) = orig_face.surface.search_nearest_parameter(pt, None, 24)?;
+            let n = orig_face.surface.normal(u, v);
+            if n.magnitude() > 1e-9 && n.x.is_finite() && n.y.is_finite() && n.z.is_finite() {
+                Some(n.normalize())
+            } else {
+                None
+            }
+        }))
+        .ok()
+        .flatten()
+    };
+
+    // Check first valid triangle normal against intrinsic surface normal
+    let mut should_flip = false;
+    for tri in &all_tris {
+        let p0 = all_positions[tri[0]];
+        let p1 = all_positions[tri[1]];
+        let p2 = all_positions[tri[2]];
+        let geo_n = (p1 - p0).cross(p2 - p0);
+        if geo_n.magnitude() > 1e-12 {
+            let centroid = Point3::new(
+                (p0.x + p1.x + p2.x) / 3.0,
+                (p0.y + p1.y + p2.y) / 3.0,
+                (p0.z + p1.z + p2.z) / 3.0,
+            );
+            if let Some(surf_n) = eval_intrinsic_normal(centroid) {
+                if geo_n.dot(surf_n) < 0.0 {
+                    should_flip = true;
+                }
+            }
+            break;
+        }
+    }
+
+    if should_flip {
+        for tri in &mut all_tris {
+            tri.swap(1, 2);
+        }
+    }
+
+    let fallback_plane_vec = {
+        let v = Vector3::new(plane_n[0], plane_n[1], plane_n[2]);
+        if should_flip { -v } else { v }
+    };
+
+    let all_normals: Vec<Vector3> = all_positions
+        .iter()
+        .map(|&pt| eval_intrinsic_normal(pt).unwrap_or(fallback_plane_vec))
+        .collect();
+
+    let tri_faces: Vec<[StandardVertex; 3]> = all_tris
+        .into_iter()
+        .map(|[a, b, c]| {
+            [
+                StandardVertex {
+                    pos: a,
+                    uv: None,
+                    nor: Some(a),
+                },
+                StandardVertex {
+                    pos: b,
+                    uv: None,
+                    nor: Some(b),
+                },
+                StandardVertex {
+                    pos: c,
+                    uv: None,
+                    nor: Some(c),
+                },
+            ]
+        })
+        .collect();
+
+    Some(PolygonMesh::new(
+        StandardAttributes {
+            positions: all_positions,
+            uv_coords: Vec::new(),
+            normals: all_normals,
+        },
+        Faces::from_tri_and_quad_faces(tri_faces, Vec::new()),
+    ))
+}
+
 fn append_face_polygon(
     poly: &PolygonMesh,
     face_color: Option<[f32; 3]>,
@@ -428,33 +1070,92 @@ where
         let abs_tol =
             compute_shell_tolerance(&compressed, vertex_diam, total_raw_faces, clamped_tol);
 
-        let tess_result = catch_unwind(AssertUnwindSafe(|| {
-            let fast = compressed.triangulation(abs_tol);
-            let any_ok = fast.faces.iter().any(|f| f.surface.is_some());
-            if any_ok || shell_face_count > 20 {
-                fast
-            } else {
-                let safe_robust_tol = abs_tol.max(vertex_diam * 0.015).max(1e-3);
-                compressed.robust_triangulation(safe_robust_tol)
-            }
-        }));
+        // Stage 1: Fast exact UV-trimmed shell tessellation
+        let tess_result = catch_unwind(AssertUnwindSafe(|| compressed.triangulation(abs_tol)));
 
-        let poly_shell = match tess_result {
+        let mut poly_shell = match tess_result {
             Ok(ps) => ps,
             Err(_) => {
-                if warnings.len() < 12 {
-                    warnings.push(format!(
-                        "ข้าม Shell #{shell_id}: เกิดข้อผิดพลาดขณะสร้าง Mesh (degenerate geometry)"
-                    ));
+                // Whole-shell fast triangulation panicked -> try robust triangulation on whole shell
+                let robust_whole = catch_unwind(AssertUnwindSafe(|| {
+                    let safe_tol = abs_tol.max(vertex_diam * 0.01).max(5e-4);
+                    compressed.robust_triangulation(safe_tol)
+                }));
+                match robust_whole {
+                    Ok(ps) => ps,
+                    Err(_) => {
+                        if warnings.len() < 12 {
+                            warnings.push(format!(
+                                "ข้าม Shell #{shell_id}: เกิดข้อผิดพลาดขณะสร้าง Mesh (degenerate geometry)"
+                            ));
+                        }
+                        continue;
+                    }
                 }
-                continue;
             }
         };
+
+        // Stage 2: Targeted per-failed-face `robust_triangulation` (projects off-surface 3D CAD trim curves onto UV)
+        let failed_indices: Vec<usize> = poly_shell
+            .faces
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| (!has_mesh_faces(&f.surface)).then_some(i))
+            .collect();
+
+        if !failed_indices.is_empty() {
+            let sub_shell = build_sub_shell(&compressed, &failed_indices);
+            if let Ok(recovered_sub) =
+                catch_unwind(AssertUnwindSafe(|| sub_shell.robust_triangulation(abs_tol)))
+            {
+                for (&orig_fi, rec_face) in failed_indices.iter().zip(recovered_sub.faces) {
+                    if has_mesh_faces(&rec_face.surface) {
+                        poly_shell.faces[orig_fi].surface = rec_face.surface;
+                    }
+                }
+            }
+
+            // Retry any still-failing individual faces at finer (for tight fillets) and coarser (for noisy intersections) tolerances
+            let still_failed: Vec<usize> = failed_indices
+                .into_iter()
+                .filter(|&fi| !has_mesh_faces(&poly_shell.faces[fi].surface))
+                .collect();
+
+            let retry_tols = [(abs_tol * 0.35).max(1e-4), (abs_tol * 2.5).max(1e-3)];
+            for fi in still_failed {
+                let single_sub = build_sub_shell(&compressed, &[fi]);
+                for &rtol in &retry_tols {
+                    if let Ok(mut rec) =
+                        catch_unwind(AssertUnwindSafe(|| single_sub.robust_triangulation(rtol)))
+                    {
+                        if let Some(rf) = rec.faces.pop() {
+                            if has_mesh_faces(&rf.surface) {
+                                poly_shell.faces[fi].surface = rf.surface;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Stage 3: Watertight 3D boundary-wire fallback for any remaining face whose UV trimmer failed
+        for face_i in 0..poly_shell.faces.len() {
+            if !has_mesh_faces(&poly_shell.faces[face_i].surface) {
+                if let Some(fallback_mesh) =
+                    fallback_triangulate_face_from_wires(&compressed.faces[face_i], &poly_shell.edges)
+                {
+                    if !fallback_mesh.tri_faces().is_empty() {
+                        poly_shell.faces[face_i].surface = Some(fallback_mesh);
+                    }
+                }
+            }
+        }
 
         let failed_in_shell = poly_shell
             .faces
             .iter()
-            .filter(|f| f.surface.is_none())
+            .filter(|f| !has_mesh_faces(&f.surface))
             .count();
         if failed_in_shell > 0 {
             failed_faces_count += failed_in_shell;
@@ -625,4 +1326,50 @@ where
         indices,
         metadata,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hole_bridge_and_earclip() {
+        let mut outer_2d = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 80.0], [0.0, 80.0]];
+        let mut outer_3d = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(100.0, 0.0, 0.0),
+            Point3::new(100.0, 80.0, 0.0),
+            Point3::new(0.0, 80.0, 0.0),
+        ];
+        // CW hole inside outer rectangle
+        let hole_2d = vec![[30.0, 20.0], [30.0, 60.0], [70.0, 60.0], [70.0, 20.0]];
+        let hole_3d = vec![
+            Point3::new(30.0, 20.0, 0.0),
+            Point3::new(30.0, 60.0, 0.0),
+            Point3::new(70.0, 60.0, 0.0),
+            Point3::new(70.0, 20.0, 0.0),
+        ];
+
+        bridge_hole_into_outer(&mut outer_2d, &mut outer_3d, &hole_2d, &hole_3d);
+        let tris = earclip_simple_polygon_2d(&outer_2d);
+        assert!(!tris.is_empty());
+
+        let total_area: f64 = tris
+            .iter()
+            .map(|&[a, b, c]| 0.5 * cross2d(outer_2d[a], outer_2d[b], outer_2d[c]))
+            .sum();
+        let expected_area = 100.0 * 80.0 - 40.0 * 40.0;
+        assert!((total_area - expected_area).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_example_step_parses_with_zero_failed_faces() {
+        let step_text =
+            std::fs::read_to_string("../public/step-files/example_bearing_hub_ap214.step")
+                .expect("example step file exists");
+        let mut noop = |_: &str| {};
+        let res = parse_step_core(&step_text, 0.5, &mut noop).expect("parse succeeds");
+        assert_eq!(res.metadata.failed_faces_count, 0);
+        assert!(res.metadata.triangle_count > 50);
+    }
 }

@@ -1,10 +1,15 @@
-use ruststep::ast::{EntityInstance, Name};
+use ruststep::ast::{EntityInstance, Name, Parameter, SubSuperRecord};
 use ruststep::tables::PlaceHolder;
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use truck_stepio::r#in::{
-    Axis2Placement3dHolder, CartesianPointHolder, CircleHolder, DirectionHolder, EdgeCurveHolder,
-    EdgeLoopHolder, FaceBoundHolder, FaceSurfaceHolder, LineHolder, OrientedEdgeHolder,
-    ShellHolder, Table, VectorHolder, VertexPointHolder,
+    Axis2Placement3dHolder, BSplineCurveWithKnotsHolder, BSplineSurfaceWithKnotsHolder,
+    BezierCurveHolder, BezierSurfaceHolder, CartesianPointHolder, CircleHolder, DirectionHolder,
+    EdgeCurveHolder, EdgeLoopHolder, FaceBoundHolder, FaceSurfaceHolder, LineHolder,
+    NonRationalBSplineCurveHolder, NonRationalBSplineSurfaceHolder, OrientedEdgeHolder,
+    QuasiUniformCurveHolder, QuasiUniformSurfaceHolder, RationalBSplineCurveHolder,
+    RationalBSplineSurfaceHolder, ShellHolder, Table, UniformCurveHolder, UniformSurfaceHolder,
+    VectorHolder, VertexPointHolder,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -569,12 +574,224 @@ fn parse_complex_rel_transform(stmt: &str) -> Option<(u64, u64, u64)> {
     Some((r1, r2, idt))
 }
 
+fn recover_complex_bspline(id: u64, records: &[ruststep::ast::Record], table: &mut Table) {
+    let find_list = |name: &str| -> Option<&Vec<Parameter>> {
+        records.iter().find_map(|r| {
+            if r.name == name {
+                if let Parameter::List(list) = &r.parameter {
+                    return Some(list);
+                }
+            }
+            None
+        })
+    };
+    let has_rec = |name: &str| records.iter().any(|r| r.name == name);
+
+    let label = find_list("REPRESENTATION_ITEM")
+        .cloned()
+        .unwrap_or_else(|| vec![Parameter::String(String::new())]);
+
+    if let Some(bsp_params) = find_list("B_SPLINE_CURVE") {
+        let weights: Option<Vec<f64>> = find_list("RATIONAL_B_SPLINE_CURVE")
+            .and_then(|w| w.first())
+            .and_then(|p| Deserialize::deserialize(p).ok());
+
+        if let Some(knots_params) = find_list("B_SPLINE_CURVE_WITH_KNOTS") {
+            let mut params = label;
+            params.extend(bsp_params.iter().cloned());
+            params.extend(knots_params.iter().cloned());
+            if let Ok(holder) =
+                Deserialize::deserialize(&Parameter::List(params)) as Result<BSplineCurveWithKnotsHolder, _>
+            {
+                table.dummy.remove(&id);
+                if let Some(weights_data) = weights {
+                    table.rational_b_spline_curve.insert(
+                        id,
+                        RationalBSplineCurveHolder {
+                            non_rational_b_spline_curve: PlaceHolder::Owned(
+                                NonRationalBSplineCurveHolder::BSplineCurveWithKnots(holder),
+                            ),
+                            weights_data,
+                        },
+                    );
+                } else {
+                    table.b_spline_curve_with_knots.insert(id, holder);
+                }
+            }
+        } else if has_rec("BEZIER_CURVE") {
+            let mut params = label;
+            params.extend(bsp_params.iter().cloned());
+            if let Ok(holder) =
+                Deserialize::deserialize(&Parameter::List(params)) as Result<BezierCurveHolder, _>
+            {
+                table.dummy.remove(&id);
+                if let Some(weights_data) = weights {
+                    table.rational_b_spline_curve.insert(
+                        id,
+                        RationalBSplineCurveHolder {
+                            non_rational_b_spline_curve: PlaceHolder::Owned(
+                                NonRationalBSplineCurveHolder::BezierCurve(holder),
+                            ),
+                            weights_data,
+                        },
+                    );
+                } else {
+                    table.bezier_curve.insert(id, holder);
+                }
+            }
+        } else if has_rec("QUASI_UNIFORM_CURVE") {
+            let mut params = vec![label.into_iter().next().unwrap_or(Parameter::String(String::new()))];
+            params.extend(bsp_params.iter().cloned());
+            if let Ok(holder) =
+                Deserialize::deserialize(&Parameter::List(params)) as Result<QuasiUniformCurveHolder, _>
+            {
+                table.dummy.remove(&id);
+                if let Some(weights_data) = weights {
+                    table.rational_b_spline_curve.insert(
+                        id,
+                        RationalBSplineCurveHolder {
+                            non_rational_b_spline_curve: PlaceHolder::Owned(
+                                NonRationalBSplineCurveHolder::QuasiUniformCurve(holder),
+                            ),
+                            weights_data,
+                        },
+                    );
+                } else {
+                    table.quasi_uniform_curve.insert(id, holder);
+                }
+            }
+        } else if has_rec("UNIFORM_CURVE") {
+            let mut params = vec![label.into_iter().next().unwrap_or(Parameter::String(String::new()))];
+            params.extend(bsp_params.iter().cloned());
+            if let Ok(holder) =
+                Deserialize::deserialize(&Parameter::List(params)) as Result<UniformCurveHolder, _>
+            {
+                table.dummy.remove(&id);
+                if let Some(weights_data) = weights {
+                    table.rational_b_spline_curve.insert(
+                        id,
+                        RationalBSplineCurveHolder {
+                            non_rational_b_spline_curve: PlaceHolder::Owned(
+                                NonRationalBSplineCurveHolder::UniformCurve(holder),
+                            ),
+                            weights_data,
+                        },
+                    );
+                } else {
+                    table.uniform_curve.insert(id, holder);
+                }
+            }
+        }
+    } else if let Some(bsp_params) = find_list("B_SPLINE_SURFACE") {
+        let weights: Option<Vec<Vec<f64>>> = find_list("RATIONAL_B_SPLINE_SURFACE")
+            .and_then(|w| w.first())
+            .and_then(|p| Deserialize::deserialize(p).ok());
+
+        if let Some(knots_params) = find_list("B_SPLINE_SURFACE_WITH_KNOTS") {
+            let mut params = label;
+            params.extend(bsp_params.iter().cloned());
+            params.extend(knots_params.iter().cloned());
+            if let Ok(holder) =
+                Deserialize::deserialize(&Parameter::List(params)) as Result<BSplineSurfaceWithKnotsHolder, _>
+            {
+                table.dummy.remove(&id);
+                if let Some(weights_data) = weights {
+                    table.rational_b_spline_surface.insert(
+                        id,
+                        RationalBSplineSurfaceHolder {
+                            non_rational_b_spline_surface: PlaceHolder::Owned(
+                                NonRationalBSplineSurfaceHolder::BSplineSurfaceWithKnots(Box::new(holder)),
+                            ),
+                            weights_data,
+                        },
+                    );
+                } else {
+                    table.b_spline_surface_with_knots.insert(id, holder);
+                }
+            }
+        } else if has_rec("BEZIER_SURFACE") {
+            let mut params = label;
+            params.extend(bsp_params.iter().cloned());
+            if let Ok(holder) =
+                Deserialize::deserialize(&Parameter::List(params)) as Result<BezierSurfaceHolder, _>
+            {
+                table.dummy.remove(&id);
+                if let Some(weights_data) = weights {
+                    table.rational_b_spline_surface.insert(
+                        id,
+                        RationalBSplineSurfaceHolder {
+                            non_rational_b_spline_surface: PlaceHolder::Owned(
+                                NonRationalBSplineSurfaceHolder::BezierSurface(Box::new(holder)),
+                            ),
+                            weights_data,
+                        },
+                    );
+                } else {
+                    table.bezier_surface.insert(id, holder);
+                }
+            }
+        } else if has_rec("QUASI_UNIFORM_SURFACE") {
+            let mut params = label;
+            params.extend(bsp_params.iter().cloned());
+            if let Ok(holder) =
+                Deserialize::deserialize(&Parameter::List(params)) as Result<QuasiUniformSurfaceHolder, _>
+            {
+                table.dummy.remove(&id);
+                if let Some(weights_data) = weights {
+                    table.rational_b_spline_surface.insert(
+                        id,
+                        RationalBSplineSurfaceHolder {
+                            non_rational_b_spline_surface: PlaceHolder::Owned(
+                                NonRationalBSplineSurfaceHolder::QuasiUniformSurface(Box::new(holder)),
+                            ),
+                            weights_data,
+                        },
+                    );
+                } else {
+                    table.quasi_uniform_surface.insert(id, holder);
+                }
+            }
+        } else if has_rec("UNIFORM_SURFACE") {
+            let mut params = label;
+            params.extend(bsp_params.iter().cloned());
+            if let Ok(holder) =
+                Deserialize::deserialize(&Parameter::List(params)) as Result<UniformSurfaceHolder, _>
+            {
+                table.dummy.remove(&id);
+                if let Some(weights_data) = weights {
+                    table.rational_b_spline_surface.insert(
+                        id,
+                        RationalBSplineSurfaceHolder {
+                            non_rational_b_spline_surface: PlaceHolder::Owned(
+                                NonRationalBSplineSurfaceHolder::UniformSurface(Box::new(holder)),
+                            ),
+                            weights_data,
+                        },
+                    );
+                } else {
+                    table.uniform_surface.insert(id, holder);
+                }
+            }
+        }
+    }
+}
+
 fn push_via_ruststep_fallback(stmt: &str, table: &mut Table) {
     let trimmed = stmt.trim();
-    if let Ok((_, inst)) = ruststep::parser::exchange::entity_instance(trimmed) {
+    let parsed = ruststep::parser::exchange::entity_instance(trimmed)
+        .map(|(_, inst)| inst)
+        .or_else(|_| trimmed.parse::<EntityInstance>());
+    if let Ok(inst) = parsed {
         let _ = table.push_instance(&inst);
-    } else if let Ok(inst) = trimmed.parse::<EntityInstance>() {
-        let _ = table.push_instance(&inst);
+        if let EntityInstance::Complex {
+            id,
+            subsuper: SubSuperRecord(ref records),
+        } = inst
+        {
+            if table.dummy.contains_key(&id) {
+                recover_complex_bspline(id, records, table);
+            }
+        }
     }
 }
 

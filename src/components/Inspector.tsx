@@ -142,6 +142,49 @@ export const Inspector: React.FC<InspectorProps> = ({
               ))}
             </div>
           </div>
+          <div className="row">
+            <span>มิติความลึก (รูลึก / ซอกมุม)</span>
+            <Switch
+              on={settings.enableCavityAO}
+              onChange={() => onUpdate({ enableCavityAO: !settings.enableCavityAO })}
+              label="มิติความลึก (รูลึก / ซอกมุม)"
+            />
+          </div>
+          {settings.enableCavityAO && (
+            <div className="seg" style={{ marginTop: 6 }}>
+              {(
+                [
+                  [0.55, 'เบา'],
+                  [0.85, 'กลาง'],
+                  [1.2, 'ชัดมาก'],
+                ] as [number, string][]
+              ).map(([val, label]) => (
+                <button
+                  key={label}
+                  className={Math.abs(settings.aoStrength - val) < 0.05 ? 'active' : ''}
+                  onClick={() => onUpdate({ aoStrength: val })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="row" style={{ marginTop: 8 }}>
+            <span>ความชัดเส้นขอบ</span>
+            <span className="muted small" style={{ margin: 0 }}>
+              {Math.round(settings.edgeOpacity * 100)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0.25}
+            max={1}
+            step={0.05}
+            value={settings.edgeOpacity}
+            onChange={(e) => onUpdate({ edgeOpacity: Number(e.target.value) })}
+            className="slider"
+            aria-label="ความชัดเส้นขอบ"
+          />
         </section>
 
         <section>
@@ -170,21 +213,24 @@ export const Inspector: React.FC<InspectorProps> = ({
           </p>
         </section>
 
-        {meta && meta.warnings.length > 0 && (
+        {meta && meta.failedFacesCount > 0 && (
           <section>
             <button className="warn-toggle" onClick={() => setShowWarn((v) => !v)}>
               <AlertTriangle size={14} />
-              <span>
-                พบพื้นผิวที่แปลงไม่ได้ {meta.failedFacesCount > 0 ? `${fmtInt(meta.failedFacesCount)} ส่วน` : ''}
-              </span>
+              <span>พบพื้นผิวที่แปลงไม่ได้ {fmtInt(meta.failedFacesCount)} ส่วน</span>
               <ChevronDown size={14} className={showWarn ? 'rot' : ''} />
             </button>
             {showWarn && (
-              <ul className="warn-list">
-                {meta.warnings.slice(0, 8).map((w, i) => (
-                  <li key={i}>{w}</li>
-                ))}
-              </ul>
+              <>
+                <p className="muted small">
+                  หากเป็นโมเดลที่เปิดจากไฟล์แคช/โมเดลที่เผยแพร่ก่อนอัปเดต ลองนำเข้าไฟล์ .STEP เดิมอีกครั้งเพื่อให้ระบบกู้พื้นผิวรุ่นใหม่ทำงาน
+                </p>
+                <ul className="warn-list">
+                  {meta.warnings.slice(0, 8).map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </>
             )}
           </section>
         )}

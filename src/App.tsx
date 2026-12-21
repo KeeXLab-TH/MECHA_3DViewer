@@ -42,7 +42,10 @@ const DEFAULT_SETTINGS: ViewerSettings = {
   autoRotate: false,
   useStepColors: true,
   modelColor: '#94a3b8',
-  edgeCreaseAngle: 32,
+  edgeCreaseAngle: 26,
+  edgeOpacity: 0.88,
+  enableCavityAO: true,
+  aoStrength: 0.85,
   tolerance: QUALITY_TOLERANCE.balanced,
 };
 

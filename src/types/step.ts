@@ -39,6 +39,9 @@ export interface ViewerSettings {
   useStepColors: boolean;
   modelColor: string;
   edgeCreaseAngle: number;
+  edgeOpacity: number;
+  enableCavityAO: boolean;
+  aoStrength: number;
   tolerance: number;
 }
 
