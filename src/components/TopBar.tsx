@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Clock, FolderOpen, PanelRight, Share2, Check, Zap, Box } from 'lucide-react';
+import { Clock, FolderOpen, PanelRight, Share2, Check, Zap, Box, Trash2 } from 'lucide-react';
 import type { ParsedStepModel } from '../types/step';
 import type { RecentEntry } from '../utils/modelCache';
 import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
@@ -14,6 +14,7 @@ interface TopBarProps {
   copied: boolean;
   onPickFile: () => void;
   onOpenRecent: (entry: RecentEntry) => void;
+  onDeleteRecent: (entry: RecentEntry) => void;
   onOpenPrebaked: (entry: PrebakedModelEntry) => void;
   onToggleInspector: () => void;
   onShare: () => void;
@@ -28,6 +29,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   copied,
   onPickFile,
   onOpenRecent,
+  onDeleteRecent,
   onOpenPrebaked,
   onToggleInspector,
   onShare,
@@ -84,23 +86,35 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="menu glass" role="menu">
               {recents.length > 0 && <div className="menu-title">เปิดล่าสุด (เปิดทันที)</div>}
               {recents.map((r) => (
-                <button
-                  key={r.key}
-                  className="menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenRecent(r);
-                  }}
-                >
-                  <Zap size={14} className="menu-icon" />
-                  <span className="menu-main">
-                    <span className="menu-name">{r.name}</span>
-                    <span className="menu-sub">
-                      {fmtBytes(r.size)} · {timeAgo(r.savedAt)}
+                <div key={r.key} className="menu-row">
+                  <button
+                    className="menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenRecent(r);
+                    }}
+                  >
+                    <Zap size={14} className="menu-icon" />
+                    <span className="menu-main">
+                      <span className="menu-name">{r.name}</span>
+                      <span className="menu-sub">
+                        {fmtBytes(r.size)} · {timeAgo(r.savedAt)}
+                      </span>
                     </span>
-                  </span>
-                </button>
+                  </button>
+                  <button
+                    className="menu-del"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteRecent(r);
+                    }}
+                    title={`ลบ ${r.name}`}
+                    aria-label={`ลบ ${r.name} ออกจากรายการ`}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               ))}
               {prebaked.length > 0 && <div className="menu-title">โมเดลที่เผยแพร่</div>}
               {prebaked.map((p) => (

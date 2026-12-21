@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { StepViewport } from './components/StepViewport';
 import { TopBar } from './components/TopBar';
@@ -16,9 +16,13 @@ import {
 import {
   deleteCached,
   getCached,
+  getLastOpened,
   listRecent,
   makeCacheKey,
+  normalizeModelName,
   putCached,
+  setLastOpened,
+  touchCached,
   type RecentEntry,
 } from './utils/modelCache';
 import type {
@@ -52,6 +56,14 @@ interface PendingParse {
   key: string | null;
   displayName: string;
   fileSizeBytes: number;
+}
+
+function clearModelUrlParam(): void {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has('model')) {
+    url.searchParams.delete('model');
+    window.history.replaceState({}, '', url.toString());
+  }
 }
 
 export default function App() {
@@ -110,6 +122,7 @@ export default function App() {
         setModel(parsed);
         setLoading(null);
         setError(null);
+        clearModelUrlParam();
         if (p?.key) {
           void putCached(p.key, parsed).then(refreshRecents);
         }
@@ -161,7 +174,9 @@ export default function App() {
       }
 
       const reqId = ++requestIdRef.current;
+      const key = makeCacheKey(file.name);
       setError(null);
+      clearModelUrlParam();
 
       if (isBaked) {
         setLoading({ title: file.name, stage: 'กำลังเปิดโมเดล...', startedAt: Date.now() });
@@ -171,6 +186,7 @@ export default function App() {
           setModel(parsed);
           setActivePrebakedId(null);
           lastFileRef.current = null;
+          void putCached(key, parsed).then(refreshRecents);
         } catch (e) {
           setError(`เปิดไฟล์ไม่ได้: ${String(e)}`);
         }
@@ -179,17 +195,6 @@ export default function App() {
       }
 
       lastFileRef.current = file;
-      const key = makeCacheKey(file, tolerance);
-      setLoading({ title: file.name, stage: 'กำลังตรวจสอบไฟล์ที่เคยเปิด...', startedAt: Date.now() });
-      const cached = await getCached(key);
-      if (reqId !== requestIdRef.current) return;
-      if (cached) {
-        setModel(cached);
-        setActivePrebakedId(null);
-        setLoading(null);
-        void putCached(key, cached).then(refreshRecents);
-        return;
-      }
       parseWithWorker(file, { key, displayName: file.name, fileSizeBytes: file.size }, tolerance);
     },
     [parseWithWorker, refreshRecents, settings.tolerance]
@@ -199,6 +204,7 @@ export default function App() {
     async (entry: RecentEntry) => {
       const reqId = ++requestIdRef.current;
       setError(null);
+      clearModelUrlParam();
       setLoading({ title: entry.name, stage: 'กำลังโหลดจากความจำเครื่อง...', startedAt: Date.now() });
       const cached = await getCached(entry.key);
       if (reqId !== requestIdRef.current) return;
@@ -206,6 +212,7 @@ export default function App() {
         setModel(cached);
         setActivePrebakedId(null);
         lastFileRef.current = null;
+        void touchCached(entry.key).then(refreshRecents);
       } else {
         setError('ไม่พบข้อมูลที่บันทึกไว้ กรุณาเปิดไฟล์อีกครั้ง');
         void deleteCached(entry.key).then(refreshRecents);
@@ -218,66 +225,90 @@ export default function App() {
   const deleteRecent = useCallback(
     async (entry: RecentEntry) => {
       await deleteCached(entry.key);
-      await refreshRecents();
+      const updated = await listRecent();
+      setRecents(updated);
+      if (!getLastOpened() && updated.length > 0) {
+        setLastOpened({ type: 'recent', key: updated[0].key, name: updated[0].name });
+      }
+      if (
+        !activePrebakedId &&
+        model &&
+        normalizeModelName(model.displayName) === normalizeModelName(entry.name)
+      ) {
+        setModel(null);
+        lastFileRef.current = null;
+      }
     },
-    [refreshRecents]
+    [activePrebakedId, model]
   );
 
-  const openPrebaked = useCallback(async (entry: PrebakedModelEntry) => {
-    const reqId = ++requestIdRef.current;
-    lastFileRef.current = null;
-    setError(null);
-    setLoading({ title: entry.name, stage: 'กำลังดาวน์โหลดโมเดล...', startedAt: Date.now() });
+  const openPrebaked = useCallback(
+    async (
+      entry: PrebakedModelEntry,
+      options: { remember?: boolean; syncUrl?: boolean } = { remember: true, syncUrl: true }
+    ) => {
+      const reqId = ++requestIdRef.current;
+      lastFileRef.current = null;
+      setError(null);
+      setLoading({ title: entry.name, stage: 'กำลังดาวน์โหลดโมเดล...', startedAt: Date.now() });
 
-    try {
-      const resp = await fetch(entry.url);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const total = Number(resp.headers.get('content-length') || entry.bakedSizeBytes || 0);
-      let buffer: ArrayBuffer;
+      try {
+        const resp = await fetch(entry.url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const total = Number(resp.headers.get('content-length') || entry.bakedSizeBytes || 0);
+        let buffer: ArrayBuffer;
 
-      if (resp.body && total > 512 * 1024) {
-        const reader = resp.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let received = 0;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (reqId !== requestIdRef.current) return;
-          chunks.push(value);
-          received += value.byteLength;
-          const pct = Math.min(99, Math.round((received / total) * 100));
-          setLoading((prev) => (prev ? { ...prev, stage: `กำลังดาวน์โหลดโมเดล ${pct}%` } : prev));
+        if (resp.body && total > 512 * 1024) {
+          const reader = resp.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let received = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (reqId !== requestIdRef.current) return;
+            chunks.push(value);
+            received += value.byteLength;
+            const pct = Math.min(99, Math.round((received / total) * 100));
+            setLoading((prev) => (prev ? { ...prev, stage: `กำลังดาวน์โหลดโมเดล ${pct}%` } : prev));
+          }
+          const merged = new Uint8Array(received);
+          let pos = 0;
+          for (const c of chunks) {
+            merged.set(c, pos);
+            pos += c.byteLength;
+          }
+          buffer = merged.buffer;
+        } else {
+          buffer = await resp.arrayBuffer();
         }
-        const merged = new Uint8Array(received);
-        let pos = 0;
-        for (const c of chunks) {
-          merged.set(c, pos);
-          pos += c.byteLength;
+
+        if (reqId !== requestIdRef.current) return;
+        setLoading((prev) => (prev ? { ...prev, stage: 'กำลังเตรียมฉาก 3D...' } : prev));
+        const parsed = await decodePrebakedStepMesh(buffer, entry.name, entry.bakedSizeBytes);
+        if (reqId !== requestIdRef.current) return;
+        setModel(parsed);
+        setActivePrebakedId(entry.id);
+        if (options.remember) {
+          setLastOpened({ type: 'prebaked', id: entry.id, name: entry.name });
         }
-        buffer = merged.buffer;
-      } else {
-        buffer = await resp.arrayBuffer();
+        if (options.syncUrl) {
+          const url = new URL(window.location.href);
+          url.searchParams.set('model', entry.id);
+          window.history.replaceState({}, '', url.toString());
+        }
+      } catch (e) {
+        if (reqId === requestIdRef.current) setError(`เปิดโมเดล ${entry.name} ไม่ได้: ${String(e)}`);
       }
-
-      if (reqId !== requestIdRef.current) return;
-      setLoading((prev) => (prev ? { ...prev, stage: 'กำลังเตรียมฉาก 3D...' } : prev));
-      const parsed = await decodePrebakedStepMesh(buffer, entry.name, entry.bakedSizeBytes);
-      if (reqId !== requestIdRef.current) return;
-      setModel(parsed);
-      setActivePrebakedId(entry.id);
-      const url = new URL(window.location.href);
-      url.searchParams.set('model', entry.id);
-      window.history.replaceState({}, '', url.toString());
-    } catch (e) {
-      if (reqId === requestIdRef.current) setError(`เปิดโมเดล ${entry.name} ไม่ได้: ${String(e)}`);
-    }
-    if (reqId === requestIdRef.current) setLoading(null);
-  }, []);
+      if (reqId === requestIdRef.current) setLoading(null);
+    },
+    []
+  );
 
   const openSample = useCallback(() => {
     const s = SAMPLE_STEPS[0];
     if (!s) return;
     lastFileRef.current = null;
+    clearModelUrlParam();
     parseWithWorker(
       s.content,
       { key: null, displayName: s.fileName, fileSizeBytes: new TextEncoder().encode(s.content).length },
@@ -285,32 +316,102 @@ export default function App() {
     );
   }, [parseWithWorker, settings.tolerance]);
 
-  // ----- Startup: recents + published models (auto-open default) -----
+  // Hide prebaked models that have been replaced by a newly imported file with the same name
+  const visiblePrebaked = useMemo(() => {
+    if (recents.length === 0) return prebaked;
+    const recentNames = new Set(recents.map((r) => normalizeModelName(r.name)));
+    return prebaked.filter((p) => !recentNames.has(normalizeModelName(p.name)));
+  }, [prebaked, recents]);
+
+  // ----- Startup: auto-open most recently imported/opened file (or fallback to published default) -----
   useEffect(() => {
-    void refreshRecents();
     let cancelled = false;
+
     (async () => {
-      try {
-        const resp = await fetch('/models/manifest.json', { cache: 'no-cache' });
-        if (!resp.ok) return;
-        const manifest = (await resp.json()) as PrebakedManifest;
-        if (cancelled || !Array.isArray(manifest.models)) return;
-        setPrebaked(manifest.models);
-        if (manifest.models.length === 0) return;
-        const wanted = new URLSearchParams(window.location.search).get('model');
-        const target =
-          manifest.models.find((m) => m.id === wanted) ||
-          manifest.models.find((m) => m.id === manifest.defaultModelId) ||
-          manifest.models[0];
-        if (target) void openPrebaked(target);
-      } catch {
-        // no published models
+      const wantedParam = new URLSearchParams(window.location.search).get('model');
+      const lastOpened = getLastOpened();
+
+      const [initialRecents, manifest] = await Promise.all([
+        listRecent(),
+        fetch('/models/manifest.json', { cache: 'no-cache' })
+          .then((r) => (r.ok ? (r.json() as Promise<PrebakedManifest>) : null))
+          .catch(() => null),
+      ]);
+
+      if (cancelled) return;
+      setRecents(initialRecents);
+      const models = Array.isArray(manifest?.models) ? manifest.models : [];
+      setPrebaked(models);
+
+      // 1. Explicit ?model=<id> in shared URL
+      if (wantedParam) {
+        const byParam = models.find((m) => m.id === wantedParam);
+        if (byParam) {
+          void openPrebaked(byParam, { remember: false, syncUrl: true });
+          return;
+        }
+      }
+
+      // 2. Last model opened/imported by the user
+      if (lastOpened?.type === 'recent') {
+        const entry =
+          initialRecents.find((r) => r.key === lastOpened.key) ??
+          initialRecents.find(
+            (r) => normalizeModelName(r.name) === normalizeModelName(lastOpened.name)
+          );
+        if (entry) {
+          const cached = await getCached(entry.key);
+          if (cancelled) return;
+          if (cached) {
+            setModel(cached);
+            setActivePrebakedId(null);
+            return;
+          }
+        }
+      } else if (lastOpened?.type === 'prebaked') {
+        const replacedByRecent = initialRecents.find(
+          (r) => normalizeModelName(r.name) === normalizeModelName(lastOpened.name)
+        );
+        if (replacedByRecent) {
+          const cached = await getCached(replacedByRecent.key);
+          if (cancelled) return;
+          if (cached) {
+            setModel(cached);
+            setActivePrebakedId(null);
+            return;
+          }
+        }
+        const byLastPrebaked = models.find((m) => m.id === lastOpened.id);
+        if (byLastPrebaked) {
+          void openPrebaked(byLastPrebaked, { remember: false, syncUrl: false });
+          return;
+        }
+      }
+
+      // 3. Newest imported file in IndexedDB
+      if (initialRecents.length > 0) {
+        const cached = await getCached(initialRecents[0].key);
+        if (cancelled) return;
+        if (cached) {
+          setModel(cached);
+          setActivePrebakedId(null);
+          return;
+        }
+      }
+
+      // 4. Default published model
+      if (models.length > 0) {
+        const fallback = models.find((m) => m.id === manifest?.defaultModelId) ?? models[0];
+        if (fallback) {
+          void openPrebaked(fallback, { remember: false, syncUrl: false });
+        }
       }
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [openPrebaked, refreshRecents]);
+  }, [openPrebaked]);
 
   // ----- Quality change: re-process the current file -----
   const changeQuality = useCallback(
@@ -381,7 +482,11 @@ export default function App() {
   );
 
   const share = useCallback(async () => {
-    const url = window.location.href;
+    const shareUrl = new URL(window.location.href);
+    if (activePrebakedId) {
+      shareUrl.searchParams.set('model', activePrebakedId);
+    }
+    const url = shareUrl.toString();
     if (navigator.share && window.innerWidth < 900) {
       try {
         await navigator.share({ title: model?.displayName ?? 'Initial 3D Viewer', url });
@@ -397,7 +502,7 @@ export default function App() {
     } catch {
       window.prompt('คัดลอกลิงก์นี้เพื่อส่งให้คนอื่น:', url);
     }
-  }, [model]);
+  }, [activePrebakedId, model]);
 
   // ----- Keyboard shortcuts -----
   useEffect(() => {
@@ -468,25 +573,26 @@ export default function App() {
         <EmptyState
           dragging={dragging}
           recents={recents}
-          prebaked={prebaked}
+          prebaked={visiblePrebaked}
           onPickFile={pickFile}
           onOpenSample={openSample}
           onOpenRecent={openRecent}
           onDeleteRecent={deleteRecent}
-          onOpenPrebaked={openPrebaked}
+          onOpenPrebaked={(e) => void openPrebaked(e)}
         />
       )}
 
       <TopBar
         model={model}
         recents={recents}
-        prebaked={prebaked}
+        prebaked={visiblePrebaked}
         inspectorOpen={inspectorOpen}
         canShare={Boolean(activePrebakedId)}
         copied={copied}
         onPickFile={pickFile}
         onOpenRecent={openRecent}
-        onOpenPrebaked={openPrebaked}
+        onDeleteRecent={deleteRecent}
+        onOpenPrebaked={(e) => void openPrebaked(e)}
         onToggleInspector={() => setInspectorOpen((v) => !v)}
         onShare={share}
       />

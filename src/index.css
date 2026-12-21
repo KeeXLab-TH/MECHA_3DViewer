@@ -258,7 +258,18 @@ button {
   color: var(--text-3);
   letter-spacing: 0.04em;
 }
+.menu-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 10px;
+}
+.menu-row:hover {
+  background: var(--accent-soft);
+}
 .menu-item {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   display: flex;
   align-items: center;
@@ -272,6 +283,26 @@ button {
 }
 .menu-item:hover {
   background: var(--accent-soft);
+}
+.menu-row .menu-item:hover {
+  background: transparent;
+}
+.menu-del {
+  width: 30px;
+  height: 30px;
+  margin-right: 4px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.menu-del:hover {
+  background: rgba(229, 72, 77, 0.14);
+  color: var(--danger);
 }
 .menu-icon {
   color: var(--blue);
