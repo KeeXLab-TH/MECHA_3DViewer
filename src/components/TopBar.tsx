@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Clock, FolderOpen, PanelRight, Share2, Check, Zap, Box, Trash2 } from 'lucide-react';
+import { Clock, FolderOpen, PanelRight, Share2, Check, Zap, Box, Trash2, Shield, LogOut } from 'lucide-react';
 import type { ParsedStepModel } from '../types/step';
+import type { AuthUser } from '../types/auth';
 import type { RecentEntry } from '../utils/modelCache';
 import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
 import { fmtBytes, fmtCompact, timeAgo } from '../utils/format';
 
 interface TopBarProps {
+  user: AuthUser;
   model: ParsedStepModel | null;
   recents: RecentEntry[];
   prebaked: PrebakedModelEntry[];
@@ -19,9 +21,12 @@ interface TopBarProps {
   onToggleInspector: () => void;
   onShare: () => void;
   onGoHome: () => void;
+  onOpenAdmin: () => void;
+  onLogout: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
+  user,
   model,
   recents,
   prebaked,
@@ -35,6 +40,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleInspector,
   onShare,
   onGoHome,
+  onOpenAdmin,
+  onLogout,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -165,6 +172,26 @@ export const TopBar: React.FC<TopBarProps> = ({
           title="แผงรายละเอียด (I)"
         >
           <PanelRight size={17} />
+        </button>
+
+        {user.role === 'admin' && (
+          <button
+            className="btn ghost"
+            onClick={onOpenAdmin}
+            title="อนุมัติและจัดการสมาชิก"
+          >
+            <Shield size={15} />
+            <span className="hide-sm">Admin</span>
+          </button>
+        )}
+
+        <button
+          className="btn icon ghost"
+          onClick={onLogout}
+          title={`ออกจากระบบ (${user.firstName} ${user.lastName})`}
+          aria-label="ออกจากระบบ"
+        >
+          <LogOut size={16} />
         </button>
       </div>
     </header>

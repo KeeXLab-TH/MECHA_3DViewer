@@ -2,6 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import {
+  handleAdminUsers,
+  handleLogin,
+  handleLogout,
+  handleMe,
+  handleRegister,
+  type NodeReq,
+  type NodeRes,
+} from './server/authHandlers';
 
 function stepFolderPlugin(): Plugin {
   const stepDir = path.resolve(__dirname, 'public', 'step-files');
@@ -23,19 +32,27 @@ function stepFolderPlugin(): Plugin {
       .sort((a, b) => a.name.localeCompare(b.name));
   };
 
+  const attachMiddlewares = (middlewares: {
+    use: (path: string, fn: (req: NodeReq, res: NodeRes) => void) => void;
+  }) => {
+    middlewares.use('/api/step-files', (_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ files: listStepFiles() }));
+    });
+    middlewares.use('/api/auth/me', (req, res) => void handleMe(req, res));
+    middlewares.use('/api/auth/login', (req, res) => void handleLogin(req, res));
+    middlewares.use('/api/auth/register', (req, res) => void handleRegister(req, res));
+    middlewares.use('/api/auth/logout', (req, res) => void handleLogout(req, res));
+    middlewares.use('/api/admin/users', (req, res) => void handleAdminUsers(req, res));
+  };
+
   return {
     name: 'step-folder-api',
     configureServer(server) {
-      server.middlewares.use('/api/step-files', (_req, res) => {
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ files: listStepFiles() }));
-      });
+      attachMiddlewares(server.middlewares);
     },
     configurePreviewServer(server) {
-      server.middlewares.use('/api/step-files', (_req, res) => {
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ files: listStepFiles() }));
-      });
+      attachMiddlewares(server.middlewares);
     },
     closeBundle() {
       // Keep dist/ lightweight for mobile & static hosting: ship pre-baked dist/models/*.s3dz, not raw 50MB STEP sources

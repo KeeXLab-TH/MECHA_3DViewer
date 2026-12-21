@@ -7,6 +7,8 @@ import { Inspector, QUALITY_TOLERANCE, type Quality } from './components/Inspect
 import { EmptyState } from './components/EmptyState';
 import { LoadingCard } from './components/LoadingCard';
 import { DropOverlay } from './components/DropOverlay';
+import { AuthGate } from './components/AuthGate';
+import { AdminModal } from './components/AdminModal';
 import { SAMPLE_STEPS } from './samples/sampleSteps';
 import {
   decodePrebakedStepMesh,
@@ -33,6 +35,7 @@ import type {
   WorkerParseRequest,
   WorkerResponse,
 } from './types/step';
+import type { AuthUser } from './types/auth';
 
 const DEFAULT_SETTINGS: ViewerSettings = {
   displayMode: 'shaded-edges',
@@ -82,6 +85,10 @@ function clearModelUrlParam(): void {
 }
 
 export default function App() {
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [adminOpen, setAdminOpen] = useState(false);
+
   const [model, setModel] = useState<ParsedStepModel | null>(null);
   const [settings, setSettings] = useState<ViewerSettings>(DEFAULT_SETTINGS);
   const [quality, setQuality] = useState<Quality>('balanced');
@@ -343,8 +350,33 @@ export default function App() {
     return prebaked.filter((p) => !recentNames.has(normalizeModelName(p.name)));
   }, [prebaked, recents]);
 
+  // ----- Verify session on startup before loading models or viewer -----
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch('/api/auth/me', {
+          cache: 'no-cache',
+          credentials: 'same-origin',
+        });
+        const data = (await resp.json()) as { authenticated?: boolean; user?: AuthUser | null };
+        if (!cancelled && data.authenticated && data.user) {
+          setAuthUser(data.user);
+        }
+      } catch {
+        // treat as unauthenticated
+      } finally {
+        if (!cancelled) setAuthChecking(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // ----- Startup: open only if URL specifies /?model=<name>; otherwise stay on normal home screen -----
   useEffect(() => {
+    if (!authUser) return;
     let cancelled = false;
 
     (async () => {
@@ -398,7 +430,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [openPrebaked]);
+  }, [authUser, openPrebaked]);
 
   // ----- Quality change: re-process the current file -----
   const changeQuality = useCallback(
@@ -458,6 +490,22 @@ export default function App() {
     clearModelUrlParam();
   }, []);
 
+  const logout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // ignore
+    }
+    requestIdRef.current += 1;
+    setAuthUser(null);
+    setAdminOpen(false);
+    setModel(null);
+    setActivePrebakedId(null);
+    setLoading(null);
+    setError(null);
+    lastFileRef.current = null;
+  }, []);
+
   // ----- Actions -----
   const pickFile = useCallback(() => fileInputRef.current?.click(), []);
   const preset = useCallback(
@@ -503,6 +551,7 @@ export default function App() {
 
   // ----- Keyboard shortcuts -----
   useEffect(() => {
+    if (!authUser) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
@@ -546,7 +595,25 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [pickFile, preset, setDisplayMode, toggle]);
+  }, [authUser, pickFile, preset, setDisplayMode, toggle]);
+
+  if (authChecking) {
+    return (
+      <div className="app">
+        <div className="stage" />
+        <LoadingCard title="Initial 3D Viewer" stage="กำลังตรวจสอบสิทธิ์การเข้าใช้งาน..." startedAt={Date.now()} />
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <div className="app">
+        <div className="stage" />
+        <AuthGate onSuccess={(u) => setAuthUser(u)} />
+      </div>
+    );
+  }
 
   return (
     <div className="app">
@@ -580,6 +647,7 @@ export default function App() {
       )}
 
       <TopBar
+        user={authUser}
         model={model}
         recents={recents}
         prebaked={visiblePrebaked}
@@ -593,6 +661,8 @@ export default function App() {
         onToggleInspector={() => setInspectorOpen((v) => !v)}
         onShare={share}
         onGoHome={goHome}
+        onOpenAdmin={() => setAdminOpen(true)}
+        onLogout={() => void logout()}
       />
 
       {model && (
@@ -629,6 +699,10 @@ export default function App() {
             <X size={15} />
           </button>
         </div>
+      )}
+
+      {adminOpen && authUser.role === 'admin' && (
+        <AdminModal currentUser={authUser} onClose={() => setAdminOpen(false)} />
       )}
 
       <DropOverlay visible={dragging && Boolean(model)} />
