@@ -161,22 +161,60 @@ fn estimate_vertex_diameter(vertices: &[Point3]) -> f64 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// Computes the largest tolerance that will NOT trigger `truck-geometry`'s
-/// `assert!(tol < sphere.radius)` panic or `acos(1 - tol/r)` NaN on circles.
-/// Does NOT over-clamp against small fillets/torus so large shells stay fast!
-fn safe_max_tolerance(shell: &CompressedShell<Point3, Curve3D, Surface>) -> f64 {
-    let mut max_tol = f64::INFINITY;
+/// Computes an optimal chordal tolerance for `shell` that keeps circles, cylinders,
+/// fillets, spheres, and NURBS curves smooth (typically 20–36 segments per full circle)
+/// without letting sub-millimeter micro-chamfers stall huge multi-hundred-face housings.
+fn compute_shell_tolerance(
+    shell: &CompressedShell<Point3, Curve3D, Surface>,
+    vertex_diam: f64,
+    total_raw_faces: usize,
+    clamped_tol: f64,
+) -> f64 {
+    let mut strict_safe_max = f64::INFINITY;
+    let mut radii: Vec<f64> = Vec::new();
+
     for face in &shell.faces {
         if let Surface::ElementarySurface(es) = &face.surface {
-            if let ElementarySurface::Sphere(sph) = es.as_ref() {
-                let r = sph.entity().0.radius().abs();
-                if r > 1e-6 && r.is_finite() {
-                    // Sphere strictly requires tol < radius
-                    max_tol = max_tol.min(r * 0.85);
+            match es.as_ref() {
+                ElementarySurface::Sphere(sph) => {
+                    let r = sph.entity().0.radius().abs();
+                    if r > 1e-6 && r.is_finite() {
+                        // Sphere strictly requires tol < radius
+                        strict_safe_max = strict_safe_max.min(r * 0.45);
+                        radii.push(r);
+                    }
                 }
+                ElementarySurface::ToroidalSurface(tor) => {
+                    let r_small = tor.entity().small_radius().abs();
+                    let r_large = tor.entity().large_radius().abs();
+                    if r_small > 1e-6 && r_small.is_finite() {
+                        radii.push(r_small);
+                    }
+                    if r_large > 1e-6 && r_large.is_finite() {
+                        radii.push(r_large);
+                    }
+                }
+                ElementarySurface::CylindricalSurface(cyl) => {
+                    let p0 = cyl.subs(0.0, 0.0);
+                    let p1 = cyl.subs(std::f64::consts::PI, 0.0);
+                    let r = p0.distance(p1) * 0.5;
+                    if r > 1e-6 && r.is_finite() {
+                        radii.push(r);
+                    }
+                }
+                ElementarySurface::ConicalSurface(cone) => {
+                    let p0 = cone.subs(0.0, 0.0);
+                    let p1 = cone.subs(std::f64::consts::PI, 0.0);
+                    let r = p0.distance(p1) * 0.5;
+                    if r > 1e-6 && r.is_finite() {
+                        radii.push(r);
+                    }
+                }
+                ElementarySurface::Plane(_) => {}
             }
         }
     }
+
     for edge in &shell.edges {
         if let Curve3D::Conic(Conic3D::Ellipse(ell)) = &edge.curve {
             let m = ell.transform();
@@ -184,12 +222,60 @@ fn safe_max_tolerance(shell: &CompressedShell<Point3, Curve3D, Surface>) -> f64 
             let ry = m.y.truncate().magnitude();
             let r = rx.min(ry);
             if r > 1e-6 && r.is_finite() {
-                // UnitCircle acos(1 - tol/r) only becomes NaN at tol > 2*r
-                max_tol = max_tol.min(r * 1.65);
+                // UnitCircle acos(1 - tol/r) must stay well within [-1, 1]
+                strict_safe_max = strict_safe_max.min(r * 1.65);
+                radii.push(r);
             }
         }
     }
-    max_tol
+
+    let base_diam = if vertex_diam > 1e-6 {
+        vertex_diam
+    } else if strict_safe_max.is_finite() {
+        strict_safe_max * 2.5
+    } else {
+        20.0
+    };
+
+    // Baseline diameter-based tolerance (for B-splines & general freeform surfaces)
+    let diam_scale = if total_raw_faces > 10_000 {
+        0.018
+    } else if total_raw_faces > 3_000 {
+        0.012
+    } else {
+        0.006
+    };
+    let mut target_tol = base_diam * diam_scale * clamped_tol;
+
+    // Refine tolerance from visible curved features (r >= 1.8% of part diameter)
+    // so holes, shafts, rollers, and fillets are genuinely round (20–34 segments per circle),
+    // while ignoring microscopic T-slot chamfers on 1.5m rails!
+    let min_visible_r = base_diam * 0.018;
+    let mut visible_radii: Vec<f64> = radii
+        .iter()
+        .copied()
+        .filter(|&r| r >= min_visible_r)
+        .collect();
+    if !visible_radii.is_empty() {
+        visible_radii.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let pick_idx = (visible_radii.len() - 1) / 4;
+        let rep_r = visible_radii[pick_idx];
+        let curve_tol = rep_r * 0.022 * clamped_tol;
+        target_tol = target_tol.min(curve_tol);
+    }
+
+    // Per-shell safety floor proportional to part diameter so long rails / complex housings stay fast
+    let shell_faces = shell.faces.len();
+    let floor_scale = if shell_faces > 300 {
+        0.009
+    } else if shell_faces > 120 {
+        0.0055
+    } else {
+        0.0032
+    };
+    let min_floor = (base_diam * floor_scale * clamped_tol).max(5e-4);
+
+    target_tol.max(min_floor).min(strict_safe_max).max(1e-4)
 }
 
 fn append_face_polygon(
@@ -298,15 +384,6 @@ where
     needed_shells.sort_unstable();
 
     let total_raw_faces = scene.table.face_surface.len();
-    let complexity_scale = if total_raw_faces > 10_000 {
-        0.048
-    } else if total_raw_faces > 4_000 {
-        0.032
-    } else if total_raw_faces > 1_500 {
-        0.018
-    } else {
-        0.008
-    };
     let clamped_tol = relative_tolerance.clamp(0.02, 2.5);
 
     let mut shell_mesh_cache: HashMap<u64, CachedShellMesh> =
@@ -348,33 +425,17 @@ where
         faces_count += shell_face_count;
 
         let vertex_diam = estimate_vertex_diameter(&compressed.vertices);
-        let safe_max = safe_max_tolerance(&compressed);
+        let abs_tol =
+            compute_shell_tolerance(&compressed, vertex_diam, total_raw_faces, clamped_tol);
 
         let tess_result = catch_unwind(AssertUnwindSafe(|| {
-            let base_diam = if vertex_diam > 1e-6 {
-                vertex_diam
-            } else if safe_max.is_finite() {
-                safe_max * 2.5
-            } else {
-                10.0
-            };
-            // Coarsen very high-face-count shells slightly to keep tessellation snappy
-            let face_factor = if shell_face_count > 300 {
-                1.8
-            } else if shell_face_count > 120 {
-                1.35
-            } else {
-                1.0
-            };
-            let raw_tol = base_diam * complexity_scale * clamped_tol * face_factor;
-            let abs_tol = raw_tol.min(safe_max).max(1e-4);
-
             let fast = compressed.triangulation(abs_tol);
             let any_ok = fast.faces.iter().any(|f| f.surface.is_some());
-            if any_ok || shell_face_count > 40 {
+            if any_ok || shell_face_count > 20 {
                 fast
             } else {
-                compressed.robust_triangulation(abs_tol)
+                let safe_robust_tol = abs_tol.max(vertex_diam * 0.015).max(1e-3);
+                compressed.robust_triangulation(safe_robust_tol)
             }
         }));
 
@@ -420,6 +481,7 @@ where
                 .triangulate()
                 .remove_degenerate_faces()
                 .normalize_normals()
+                .add_smooth_normals(std::f64::consts::FRAC_PI_3, false)
                 .add_naive_normals(false);
 
             let face_color = shell_holder.cfs_faces.get(face_i).and_then(|ph| match ph {

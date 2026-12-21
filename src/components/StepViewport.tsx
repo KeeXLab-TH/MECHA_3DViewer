@@ -150,7 +150,7 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     controls.addEventListener('start', onControlStart);
 
     // Studio CAD 3-point lighting
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.85);
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x8aa0c0, 0.9);
     scene.add(hemiLight);
 
     const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
@@ -173,7 +173,7 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     scene.add(helpersGroup);
     helpersGroupRef.current = helpersGroup;
 
-    const defaultGrid = new THREE.GridHelper(200, 20, 0x3b82f6, 0x263244);
+    const defaultGrid = new THREE.GridHelper(200, 20, 0x1b8ff5, 0xc2cfe3);
     defaultGrid.visible = settingsRef.current.showGrid;
     helpersGroup.add(defaultGrid);
     gridRef.current = defaultGrid;
@@ -294,13 +294,13 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     modelGroup.add(mesh);
     meshRef.current = mesh;
 
-    // Sharp feature edge lines for CAD clarity (skip expensive EdgesGeometry on large >300k tri assemblies so viewport renders instantly)
+    // Sharp feature edge lines for CAD clarity (crease angle 32° keeps curved cylinders free of facet lines)
     const edgesGeo =
-      model.metadata.triangleCount <= 300_000
+      model.metadata.triangleCount <= 900_000
         ? new THREE.EdgesGeometry(geometry, settings.edgeCreaseAngle)
         : new THREE.BufferGeometry();
     const edgesMat = new THREE.LineBasicMaterial({
-      color: 0x0f172a,
+      color: 0x0f2d5c,
       transparent: true,
       opacity: 0.72,
     });
@@ -331,7 +331,7 @@ export const StepViewport: React.FC<StepViewportProps> = ({
     }
 
     const gridSize = Math.pow(10, Math.ceil(Math.log10(maxDim * 2.2)));
-    const grid = new THREE.GridHelper(gridSize, 20, 0x3b82f6, 0x263244);
+    const grid = new THREE.GridHelper(gridSize, 20, 0x1b8ff5, 0xc2cfe3);
     grid.position.set(center.x, box.min.y - maxDim * 0.002, center.z);
     grid.visible = settings.showGrid;
     helpersGroup.add(grid);
@@ -412,7 +412,7 @@ function applyVisualSettings(
       mat.opacity = 1;
       mat.depthWrite = true;
       edgeLines.visible = true;
-      edgeMat.color.setHex(0x0f172a);
+      edgeMat.color.setHex(0x0f2d5c);
       edgeMat.opacity = 0.78;
       break;
     case 'shaded':
@@ -435,7 +435,7 @@ function applyVisualSettings(
       mat.opacity = 0.32;
       mat.depthWrite = false;
       edgeLines.visible = true;
-      edgeMat.color.setHex(0x7dd3fc);
+      edgeMat.color.setHex(0x0b6fd0);
       edgeMat.opacity = 0.75;
       break;
   }

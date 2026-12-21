@@ -1,0 +1,150 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Clock, FolderOpen, PanelRight, Share2, Check, Zap, Box } from 'lucide-react';
+import type { ParsedStepModel } from '../types/step';
+import type { RecentEntry } from '../utils/modelCache';
+import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
+import { fmtBytes, fmtCompact, timeAgo } from '../utils/format';
+
+interface TopBarProps {
+  model: ParsedStepModel | null;
+  recents: RecentEntry[];
+  prebaked: PrebakedModelEntry[];
+  inspectorOpen: boolean;
+  canShare: boolean;
+  copied: boolean;
+  onPickFile: () => void;
+  onOpenRecent: (entry: RecentEntry) => void;
+  onOpenPrebaked: (entry: PrebakedModelEntry) => void;
+  onToggleInspector: () => void;
+  onShare: () => void;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({
+  model,
+  recents,
+  prebaked,
+  inspectorOpen,
+  canShare,
+  copied,
+  onPickFile,
+  onOpenRecent,
+  onOpenPrebaked,
+  onToggleInspector,
+  onShare,
+}) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [menuOpen]);
+
+  const hasMenu = recents.length > 0 || prebaked.length > 0;
+
+  return (
+    <header className="topbar glass">
+      <div className="topbar-left">
+        <div className="logo">
+          <img src="/logo-mark.png" alt="Initial Automation LAB" width={40} height={40} />
+        </div>
+        <div className="logo-text">
+          <strong>Initial 3D Viewer</strong>
+          <span>Automation LAB</span>
+        </div>
+      </div>
+
+      {model && (
+        <div className="file-chip" title={model.displayName}>
+          <span className="file-chip-name">{model.displayName}</span>
+          <span className="file-chip-meta">
+            {fmtCompact(model.metadata.triangleCount)} สามเหลี่ยม · {model.metadata.instancesCount} ชิ้นส่วน
+          </span>
+        </div>
+      )}
+
+      <div className="topbar-right">
+        <div className="menu-wrap" ref={menuRef}>
+          {hasMenu && (
+            <button
+              className={`btn ghost ${menuOpen ? 'active' : ''}`}
+              onClick={() => setMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+            >
+              <Clock size={15} />
+              <span className="hide-sm">ไฟล์ล่าสุด</span>
+            </button>
+          )}
+          {menuOpen && (
+            <div className="menu glass" role="menu">
+              {recents.length > 0 && <div className="menu-title">เปิดล่าสุด (เปิดทันที)</div>}
+              {recents.map((r) => (
+                <button
+                  key={r.key}
+                  className="menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenRecent(r);
+                  }}
+                >
+                  <Zap size={14} className="menu-icon" />
+                  <span className="menu-main">
+                    <span className="menu-name">{r.name}</span>
+                    <span className="menu-sub">
+                      {fmtBytes(r.size)} · {timeAgo(r.savedAt)}
+                    </span>
+                  </span>
+                </button>
+              ))}
+              {prebaked.length > 0 && <div className="menu-title">โมเดลที่เผยแพร่</div>}
+              {prebaked.map((p) => (
+                <button
+                  key={p.id}
+                  className="menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenPrebaked(p);
+                  }}
+                >
+                  <Box size={14} className="menu-icon" />
+                  <span className="menu-main">
+                    <span className="menu-name">{p.name}</span>
+                    <span className="menu-sub">{fmtBytes(p.bakedSizeBytes)}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {canShare && (
+          <button className={`btn ghost ${copied ? 'active' : ''}`} onClick={onShare}>
+            {copied ? <Check size={15} /> : <Share2 size={15} />}
+            <span className="hide-sm">{copied ? 'คัดลอกแล้ว' : 'แชร์'}</span>
+          </button>
+        )}
+
+        <button className="btn primary" onClick={onPickFile}>
+          <FolderOpen size={15} />
+          <span>เปิดไฟล์</span>
+        </button>
+
+        <button
+          className={`btn icon ghost ${inspectorOpen ? 'active' : ''}`}
+          onClick={onToggleInspector}
+          aria-label="แสดง/ซ่อนแผงรายละเอียด"
+          title="แผงรายละเอียด (I)"
+        >
+          <PanelRight size={17} />
+        </button>
+      </div>
+    </header>
+  );
+};

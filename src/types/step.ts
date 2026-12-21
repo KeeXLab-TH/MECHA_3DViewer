@@ -45,7 +45,8 @@ export interface ViewerSettings {
 export interface WorkerParseRequest {
   type: 'parse';
   id: number;
-  stepText: string;
+  /** A File (read inside the worker, keeps the UI thread free) or raw STEP text */
+  source: File | string;
   tolerance: number;
 }
 

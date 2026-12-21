@@ -56,7 +56,7 @@ export default defineConfig({
     host: true,
     port: 5173,
     watch: {
-      ignored: ['**/public/step-files/**', '**/public/models/**'],
+      ignored: ['**/public/step-files/**', '**/public/models/**', '**/step-wasm/target/**'],
     },
     headers: {
       'Cross-Origin-Opener-Policy': 'same-origin',

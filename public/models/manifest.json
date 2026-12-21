@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-21T09:22:30.000Z",
+  "generatedAt": "2026-12-21T13:32:18.000Z",
   "defaultModelId": "Assem_4S",
   "models": [
     {
       "id": "Assem_4S",
       "name": "Assem_4S.STEP",
       "url": "/models/Assem_4S.s3dz",
-      "bakedSizeBytes": 3648914,
+      "bakedSizeBytes": 15119623,
       "sourceSizeBytes": 93913772,
-      "triangleCount": 432689,
-      "vertexCount": 470928,
+      "triangleCount": 2343134,
+      "vertexCount": 1487683,
       "instancesCount": 665,
       "hasColors": true
     },
@@ -17,10 +17,10 @@
       "id": "example_bearing_hub_ap214",
       "name": "example_bearing_hub_ap214.step",
       "url": "/models/example_bearing_hub_ap214.s3dz",
-      "bakedSizeBytes": 915,
+      "bakedSizeBytes": 1138,
       "sourceSizeBytes": 2861,
-      "triangleCount": 76,
-      "vertexCount": 84,
+      "triangleCount": 108,
+      "vertexCount": 116,
       "instancesCount": 1,
       "hasColors": false
     }

@@ -11,8 +11,8 @@ const OUT_DIR = path.join(ROOT, 'public', 'models');
 const WASM_JS = path.join(ROOT, 'src', 'wasm-pkg', 'step_wasm.js');
 const WASM_BIN = path.join(ROOT, 'src', 'wasm-pkg', 'step_wasm_bg.wasm');
 
-// Tolerance tuned for fast, crisp mobile + desktop viewing
-const BAKE_TOLERANCE = Number(process.env.BAKE_TOLERANCE ?? '0.65');
+// Tolerance tuned for smooth round curves + fast mobile & desktop viewing
+const BAKE_TOLERANCE = Number(process.env.BAKE_TOLERANCE ?? '0.45');
 
 function align4(n) {
   return (n + 3) & ~3;

@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Box, FolderOpen, Sparkles, Zap } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, X } from 'lucide-react';
 import { StepViewport } from './components/StepViewport';
-import { Toolbar, type LocalStepFileEntry } from './components/Toolbar';
-import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { ToolDock, ViewBar } from './components/ToolDock';
+import { Inspector, QUALITY_TOLERANCE, type Quality } from './components/Inspector';
+import { EmptyState } from './components/EmptyState';
+import { LoadingCard } from './components/LoadingCard';
 import { DropOverlay } from './components/DropOverlay';
 import { SAMPLE_STEPS } from './samples/sampleSteps';
 import {
@@ -10,6 +13,14 @@ import {
   type PrebakedManifest,
   type PrebakedModelEntry,
 } from './utils/stepMeshFormat';
+import {
+  deleteCached,
+  getCached,
+  listRecent,
+  makeCacheKey,
+  putCached,
+  type RecentEntry,
+} from './utils/modelCache';
 import type {
   CameraPreset,
   DisplayMode,
@@ -22,49 +33,57 @@ import type {
 const DEFAULT_SETTINGS: ViewerSettings = {
   displayMode: 'shaded-edges',
   showGrid: true,
-  showAxes: true,
+  showAxes: false,
   showBoundingBox: false,
   autoRotate: false,
   useStepColors: true,
   modelColor: '#94a3b8',
-  edgeCreaseAngle: 22,
-  tolerance: 0.5,
+  edgeCreaseAngle: 32,
+  tolerance: QUALITY_TOLERANCE.balanced,
 };
 
-interface ActiveSource {
+interface LoadingState {
+  title: string;
+  stage: string;
+  startedAt: number;
+}
+
+interface PendingParse {
+  key: string | null;
   displayName: string;
   fileSizeBytes: number;
-  stepText: string;
 }
 
 export default function App() {
   const [model, setModel] = useState<ParsedStepModel | null>(null);
   const [settings, setSettings] = useState<ViewerSettings>(DEFAULT_SETTINGS);
-  // Hide inspector by default on mobile so the 3D viewport gets full screen
-  const [showSidebar, setShowSidebar] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 900 : true
+  const [quality, setQuality] = useState<Quality>('balanced');
+  const [inspectorOpen, setInspectorOpen] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1100
   );
-  const [isLoading, setIsLoading] = useState(false);
-  const [loadingStage, setLoadingStage] = useState('');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [prebakedModels, setPrebakedModels] = useState<PrebakedModelEntry[]>([]);
-  const [localFiles, setLocalFiles] = useState<LocalStepFileEntry[]>([]);
-  const [activeModelId, setActiveModelId] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
-  const [cameraCommand, setCameraCommand] = useState<{
-    preset: CameraPreset;
-    seq: number;
-  } | null>(null);
+  const [loading, setLoading] = useState<LoadingState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [recents, setRecents] = useState<RecentEntry[]>([]);
+  const [prebaked, setPrebaked] = useState<PrebakedModelEntry[]>([]);
+  const [activePrebakedId, setActivePrebakedId] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [cameraCommand, setCameraCommand] = useState<{ preset: CameraPreset; seq: number } | null>(
+    null
+  );
 
   const workerRef = useRef<Worker | null>(null);
   const requestIdRef = useRef(0);
-  const activeSourceRef = useRef<ActiveSource | null>(null);
-  const pendingMetaRef = useRef<{ displayName: string; fileSizeBytes: number } | null>(null);
-  const dragCounterRef = useRef(0);
-  const emptyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingRef = useRef<PendingParse | null>(null);
+  const lastFileRef = useRef<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
 
-  // Initialize Web Worker that runs our Rust WebAssembly STEP engine (for live STEP uploads)
+  const refreshRecents = useCallback(async () => {
+    setRecents(await listRecent());
+  }, []);
+
+  // ----- Rust WebAssembly worker -----
   useEffect(() => {
     const worker = new Worker(new URL('./workers/stepWorker.ts', import.meta.url), {
       type: 'module',
@@ -76,484 +95,439 @@ export default function App() {
       if (msg.id !== requestIdRef.current) return;
 
       if (msg.type === 'progress') {
-        setLoadingStage(msg.stage);
+        setLoading((prev) => (prev ? { ...prev, stage: msg.stage } : prev));
       } else if (msg.type === 'result') {
-        const metaInfo = pendingMetaRef.current ?? {
-          displayName: 'model.step',
-          fileSizeBytes: 0,
-        };
-        setModel({
-          displayName: metaInfo.displayName,
-          fileSizeBytes: metaInfo.fileSizeBytes,
+        const p = pendingRef.current;
+        const parsed: ParsedStepModel = {
+          displayName: p?.displayName ?? 'model.step',
+          fileSizeBytes: p?.fileSizeBytes ?? 0,
           positions: msg.positions,
           normals: msg.normals,
           colors: msg.colors,
           indices: msg.indices,
           metadata: msg.metadata,
-        });
-        setIsLoading(false);
-        setLoadingStage('');
-        setErrorMsg(null);
+        };
+        setModel(parsed);
+        setLoading(null);
+        setError(null);
+        if (p?.key) {
+          void putCached(p.key, parsed).then(refreshRecents);
+        }
       } else if (msg.type === 'error') {
-        setIsLoading(false);
-        setLoadingStage('');
-        setErrorMsg(msg.message);
+        setLoading(null);
+        setError(msg.message);
       }
     };
 
     worker.onerror = (err) => {
-      setIsLoading(false);
-      setLoadingStage('');
-      setErrorMsg(`WebAssembly Worker error: ${err.message}`);
+      setLoading(null);
+      setError(`ตัวประมวลผลขัดข้อง: ${err.message}`);
     };
 
     return () => {
       worker.terminate();
       workerRef.current = null;
     };
-  }, []);
+  }, [refreshRecents]);
 
-  // Load pre-baked instant .s3dz model with live download progress
-  const loadPrebakedModel = useCallback(async (entry: PrebakedModelEntry) => {
-    const reqId = ++requestIdRef.current;
-    activeSourceRef.current = null;
-    setActiveModelId(entry.id);
-    setIsLoading(true);
-    setErrorMsg(null);
-    setLoadingStage(`กำลังเปิดโมเดล ${entry.name}...`);
-
-    try {
-      const resp = await fetch(entry.url);
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-
-      const contentLength = Number(resp.headers.get('content-length') || entry.bakedSizeBytes || 0);
-      let rawBuffer: ArrayBuffer;
-
-      if (resp.body && contentLength > 512 * 1024) {
-        const reader = resp.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (reqId !== requestIdRef.current) return;
-          chunks.push(value);
-          received += value.byteLength;
-          const pct = Math.min(99, Math.round((received / contentLength) * 100));
-          setLoadingStage(`กำลังโหลด ${entry.name} (${pct}%)...`);
-        }
-        const merged = new Uint8Array(received);
-        let pos = 0;
-        for (const chunk of chunks) {
-          merged.set(chunk, pos);
-          pos += chunk.byteLength;
-        }
-        rawBuffer = merged.buffer;
-      } else {
-        rawBuffer = await resp.arrayBuffer();
-      }
-
-      if (reqId !== requestIdRef.current) return;
-      setLoadingStage(`กำลังเตรียมฉาก 3D (${entry.name})...`);
-
-      const parsed = await decodePrebakedStepMesh(rawBuffer, entry.name, entry.bakedSizeBytes);
-      if (reqId !== requestIdRef.current) return;
-
-      setModel(parsed);
-      setIsLoading(false);
-      setLoadingStage('');
-      setErrorMsg(null);
-
-      // Update shareable URL query parameter cleanly
-      const url = new URL(window.location.href);
-      url.searchParams.set('model', entry.id);
-      window.history.replaceState({}, '', url.toString());
-    } catch (err) {
-      if (reqId !== requestIdRef.current) return;
-      setIsLoading(false);
-      setLoadingStage('');
-      setErrorMsg(`ไม่สามารถเปิดโมเดล ${entry.name} ได้: ${String(err)}`);
-    }
-  }, []);
-
-  const parseStepText = useCallback(
-    (displayName: string, stepText: string, fileSizeBytes: number, tolerance: number) => {
+  // ----- Open helpers -----
+  const parseWithWorker = useCallback(
+    (source: File | string, p: PendingParse, tolerance: number) => {
       const worker = workerRef.current;
       if (!worker) return;
-
-      activeSourceRef.current = { displayName, stepText, fileSizeBytes };
-      pendingMetaRef.current = { displayName, fileSizeBytes };
-      setActiveModelId(null);
-
       const id = ++requestIdRef.current;
-      setIsLoading(true);
-      setErrorMsg(null);
-      setLoadingStage('กำลังส่งไฟล์ไปยัง Rust WebAssembly...');
-
-      const req: WorkerParseRequest = {
-        type: 'parse',
-        id,
-        stepText,
-        tolerance,
-      };
+      pendingRef.current = p;
+      setActivePrebakedId(null);
+      setLoading({
+        title: p.displayName,
+        stage: 'กำลังเริ่มประมวลผลด้วย Rust WebAssembly...',
+        startedAt: Date.now(),
+      });
+      setError(null);
+      const req: WorkerParseRequest = { type: 'parse', id, source, tolerance };
       worker.postMessage(req);
     },
     []
   );
 
-  const refreshLocalFiles = useCallback(async () => {
-    try {
-      const resp = await fetch('/api/step-files');
-      if (!resp.ok) return;
-      const data = (await resp.json()) as { files?: LocalStepFileEntry[] };
-      if (Array.isArray(data.files)) {
-        setLocalFiles(data.files);
+  const openFile = useCallback(
+    async (file: File, tolerance = settings.tolerance) => {
+      const lower = file.name.toLowerCase();
+      const isStep = lower.endsWith('.step') || lower.endsWith('.stp');
+      const isBaked = lower.endsWith('.s3dz');
+      if (!isStep && !isBaked) {
+        setError('รองรับเฉพาะไฟล์ .step, .stp และ .s3dz');
+        return;
       }
-    } catch {
-      // Running as static build without dev server API — pre-baked manifest handles everything
+
+      const reqId = ++requestIdRef.current;
+      setError(null);
+
+      if (isBaked) {
+        setLoading({ title: file.name, stage: 'กำลังเปิดโมเดล...', startedAt: Date.now() });
+        try {
+          const parsed = await decodePrebakedStepMesh(await file.arrayBuffer(), file.name, file.size);
+          if (reqId !== requestIdRef.current) return;
+          setModel(parsed);
+          setActivePrebakedId(null);
+          lastFileRef.current = null;
+        } catch (e) {
+          setError(`เปิดไฟล์ไม่ได้: ${String(e)}`);
+        }
+        setLoading(null);
+        return;
+      }
+
+      lastFileRef.current = file;
+      const key = makeCacheKey(file, tolerance);
+      setLoading({ title: file.name, stage: 'กำลังตรวจสอบไฟล์ที่เคยเปิด...', startedAt: Date.now() });
+      const cached = await getCached(key);
+      if (reqId !== requestIdRef.current) return;
+      if (cached) {
+        setModel(cached);
+        setActivePrebakedId(null);
+        setLoading(null);
+        void putCached(key, cached).then(refreshRecents);
+        return;
+      }
+      parseWithWorker(file, { key, displayName: file.name, fileSizeBytes: file.size }, tolerance);
+    },
+    [parseWithWorker, refreshRecents, settings.tolerance]
+  );
+
+  const openRecent = useCallback(
+    async (entry: RecentEntry) => {
+      const reqId = ++requestIdRef.current;
+      setError(null);
+      setLoading({ title: entry.name, stage: 'กำลังโหลดจากความจำเครื่อง...', startedAt: Date.now() });
+      const cached = await getCached(entry.key);
+      if (reqId !== requestIdRef.current) return;
+      if (cached) {
+        setModel(cached);
+        setActivePrebakedId(null);
+        lastFileRef.current = null;
+      } else {
+        setError('ไม่พบข้อมูลที่บันทึกไว้ กรุณาเปิดไฟล์อีกครั้ง');
+        void deleteCached(entry.key).then(refreshRecents);
+      }
+      setLoading(null);
+    },
+    [refreshRecents]
+  );
+
+  const deleteRecent = useCallback(
+    async (entry: RecentEntry) => {
+      await deleteCached(entry.key);
+      await refreshRecents();
+    },
+    [refreshRecents]
+  );
+
+  const openPrebaked = useCallback(async (entry: PrebakedModelEntry) => {
+    const reqId = ++requestIdRef.current;
+    lastFileRef.current = null;
+    setError(null);
+    setLoading({ title: entry.name, stage: 'กำลังดาวน์โหลดโมเดล...', startedAt: Date.now() });
+
+    try {
+      const resp = await fetch(entry.url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const total = Number(resp.headers.get('content-length') || entry.bakedSizeBytes || 0);
+      let buffer: ArrayBuffer;
+
+      if (resp.body && total > 512 * 1024) {
+        const reader = resp.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let received = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (reqId !== requestIdRef.current) return;
+          chunks.push(value);
+          received += value.byteLength;
+          const pct = Math.min(99, Math.round((received / total) * 100));
+          setLoading((prev) => (prev ? { ...prev, stage: `กำลังดาวน์โหลดโมเดล ${pct}%` } : prev));
+        }
+        const merged = new Uint8Array(received);
+        let pos = 0;
+        for (const c of chunks) {
+          merged.set(c, pos);
+          pos += c.byteLength;
+        }
+        buffer = merged.buffer;
+      } else {
+        buffer = await resp.arrayBuffer();
+      }
+
+      if (reqId !== requestIdRef.current) return;
+      setLoading((prev) => (prev ? { ...prev, stage: 'กำลังเตรียมฉาก 3D...' } : prev));
+      const parsed = await decodePrebakedStepMesh(buffer, entry.name, entry.bakedSizeBytes);
+      if (reqId !== requestIdRef.current) return;
+      setModel(parsed);
+      setActivePrebakedId(entry.id);
+      const url = new URL(window.location.href);
+      url.searchParams.set('model', entry.id);
+      window.history.replaceState({}, '', url.toString());
+    } catch (e) {
+      if (reqId === requestIdRef.current) setError(`เปิดโมเดล ${entry.name} ไม่ได้: ${String(e)}`);
     }
+    if (reqId === requestIdRef.current) setLoading(null);
   }, []);
 
-  // On initial page load: load pre-baked manifest and IMMEDIATELY open the default (or ?model=...) 3D model!
-  useEffect(() => {
-    let cancelled = false;
-    refreshLocalFiles();
+  const openSample = useCallback(() => {
+    const s = SAMPLE_STEPS[0];
+    if (!s) return;
+    lastFileRef.current = null;
+    parseWithWorker(
+      s.content,
+      { key: null, displayName: s.fileName, fileSizeBytes: new TextEncoder().encode(s.content).length },
+      settings.tolerance
+    );
+  }, [parseWithWorker, settings.tolerance]);
 
+  // ----- Startup: recents + published models (auto-open default) -----
+  useEffect(() => {
+    void refreshRecents();
+    let cancelled = false;
     (async () => {
       try {
         const resp = await fetch('/models/manifest.json', { cache: 'no-cache' });
         if (!resp.ok) return;
         const manifest = (await resp.json()) as PrebakedManifest;
         if (cancelled || !Array.isArray(manifest.models)) return;
-        setPrebakedModels(manifest.models);
-
-        if (manifest.models.length > 0) {
-          const urlModelId = new URLSearchParams(window.location.search).get('model');
-          const target =
-            (urlModelId && manifest.models.find((m) => m.id === urlModelId)) ||
-            (manifest.defaultModelId &&
-              manifest.models.find((m) => m.id === manifest.defaultModelId)) ||
-            manifest.models[0];
-          if (target) {
-            loadPrebakedModel(target);
-          }
-        }
+        setPrebaked(manifest.models);
+        if (manifest.models.length === 0) return;
+        const wanted = new URLSearchParams(window.location.search).get('model');
+        const target =
+          manifest.models.find((m) => m.id === wanted) ||
+          manifest.models.find((m) => m.id === manifest.defaultModelId) ||
+          manifest.models[0];
+        if (target) void openPrebaked(target);
       } catch {
-        // No pre-baked manifest yet
+        // no published models
       }
     })();
-
     return () => {
       cancelled = true;
     };
-  }, [loadPrebakedModel, refreshLocalFiles]);
+  }, [openPrebaked, refreshRecents]);
 
-  const handleSelectFile = useCallback(
-    async (file: File) => {
-      const lower = file.name.toLowerCase();
-      if (!lower.endsWith('.step') && !lower.endsWith('.stp')) {
-        setErrorMsg('กรุณาเลือกไฟล์นามสกุล .step หรือ .stp เท่านั้น');
-        return;
-      }
-      try {
-        setIsLoading(true);
-        setErrorMsg(null);
-        setLoadingStage(`กำลังอ่านไฟล์ ${file.name}...`);
-        const text = await file.text();
-        parseStepText(file.name, text, file.size, settings.tolerance);
-      } catch (err) {
-        setIsLoading(false);
-        setErrorMsg(`ไม่สามารถอ่านไฟล์ได้: ${String(err)}`);
-      }
+  // ----- Quality change: re-process the current file -----
+  const changeQuality = useCallback(
+    (q: Quality) => {
+      setQuality(q);
+      const tol = QUALITY_TOLERANCE[q];
+      setSettings((s) => ({ ...s, tolerance: tol }));
+      if (lastFileRef.current) void openFile(lastFileRef.current, tol);
     },
-    [parseStepText, settings.tolerance]
+    [openFile]
   );
 
-  const handleSelectSample = useCallback(
-    (sampleId: string) => {
-      const sample = SAMPLE_STEPS.find((s) => s.id === sampleId);
-      if (!sample) return;
-      const byteSize = new TextEncoder().encode(sample.content).length;
-      parseStepText(sample.fileName, sample.content, byteSize, settings.tolerance);
-    },
-    [parseStepText, settings.tolerance]
+  // ----- Whole-window drag & drop -----
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => Boolean(e.dataTransfer?.types.includes('Files'));
+    const onEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setDragging(true);
+    };
+    const onLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setDragging(false);
+    };
+    const onOver = (e: DragEvent) => {
+      if (hasFiles(e)) e.preventDefault();
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setDragging(false);
+      const file = e.dataTransfer?.files?.[0];
+      if (file) void openFile(file);
+    };
+    window.addEventListener('dragenter', onEnter);
+    window.addEventListener('dragleave', onLeave);
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onEnter);
+      window.removeEventListener('dragleave', onLeave);
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [openFile]);
+
+  // ----- Actions -----
+  const pickFile = useCallback(() => fileInputRef.current?.click(), []);
+  const preset = useCallback(
+    (p: CameraPreset) => setCameraCommand((prev) => ({ preset: p, seq: (prev?.seq ?? 0) + 1 })),
+    []
+  );
+  const updateSettings = useCallback(
+    (patch: Partial<ViewerSettings>) => setSettings((s) => ({ ...s, ...patch })),
+    []
+  );
+  const setDisplayMode = useCallback(
+    (displayMode: DisplayMode) => setSettings((s) => ({ ...s, displayMode })),
+    []
+  );
+  const toggle = useCallback(
+    (key: 'showGrid' | 'showAxes' | 'autoRotate' | 'showBoundingBox') =>
+      setSettings((s) => ({ ...s, [key]: !s[key] })),
+    []
   );
 
-  const handleSelectLocalFile = useCallback(
-    async (entry: LocalStepFileEntry) => {
-      try {
-        setIsLoading(true);
-        setErrorMsg(null);
-        setLoadingStage(`กำลังโหลด ${entry.name}...`);
-        const resp = await fetch(entry.url);
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status}`);
-        }
-        const text = await resp.text();
-        const byteSize = entry.size || new TextEncoder().encode(text).length;
-        parseStepText(entry.name, text, byteSize, settings.tolerance);
-      } catch (err) {
-        setIsLoading(false);
-        setErrorMsg(`ไม่สามารถโหลดไฟล์ ${entry.name} ได้: ${String(err)}`);
-      }
-    },
-    [parseStepText, settings.tolerance]
-  );
-
-  const handleRetessellate = useCallback(() => {
-    const src = activeSourceRef.current;
-    if (!src) return;
-    parseStepText(src.displayName, src.stepText, src.fileSizeBytes, settings.tolerance);
-  }, [parseStepText, settings.tolerance]);
-
-  const handleShareLink = useCallback(async () => {
-    const shareUrl = window.location.href;
+  const share = useCallback(async () => {
+    const url = window.location.href;
     if (navigator.share && window.innerWidth < 900) {
       try {
-        await navigator.share({
-          title: model ? `3D Preview: ${model.displayName}` : 'STEP 3D Viewer',
-          url: shareUrl,
-        });
+        await navigator.share({ title: model?.displayName ?? 'Initial 3D Viewer', url });
         return;
       } catch {
-        // Fallback to clipboard
+        // fall through to clipboard
       }
     }
     try {
-      await navigator.clipboard.writeText(shareUrl);
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Fallback prompt
-      window.prompt('คัดลอกลิงก์นี้เพื่อส่งให้คนอื่น:', shareUrl);
+      window.prompt('คัดลอกลิงก์นี้เพื่อส่งให้คนอื่น:', url);
     }
   }, [model]);
 
-  const handleCameraPreset = useCallback((preset: CameraPreset) => {
-    setCameraCommand((prev) => ({ preset, seq: (prev?.seq ?? 0) + 1 }));
-  }, []);
-
-  const handleUpdateSettings = useCallback((patch: Partial<ViewerSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
-  }, []);
-
-  const handleChangeDisplayMode = useCallback((displayMode: DisplayMode) => {
-    setSettings((prev) => ({ ...prev, displayMode }));
-  }, []);
-
-  const handleToggleSetting = useCallback((key: 'showGrid' | 'showAxes' | 'autoRotate') => {
-    setSettings((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
-
-  const handleDragEnter = (e: React.DragEvent) => {
-    e.preventDefault();
-    dragCounterRef.current += 1;
-    if (e.dataTransfer.types.includes('Files')) {
-      setIsDragging(true);
-    }
-  };
-
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
-    if (dragCounterRef.current === 0) {
-      setIsDragging(false);
-    }
-  };
-
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    dragCounterRef.current = 0;
-    setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      handleSelectFile(file);
-    }
-  };
+  // ----- Keyboard shortcuts -----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      switch (e.key.toLowerCase()) {
+        case 'o':
+          pickFile();
+          break;
+        case 'i':
+          setInspectorOpen((v) => !v);
+          break;
+        case 'f':
+          preset('fit');
+          break;
+        case 'g':
+          toggle('showGrid');
+          break;
+        case 'x':
+          toggle('showAxes');
+          break;
+        case 'b':
+          toggle('showBoundingBox');
+          break;
+        case 'r':
+          toggle('autoRotate');
+          break;
+        case '1':
+          setDisplayMode('shaded-edges');
+          break;
+        case '2':
+          setDisplayMode('shaded');
+          break;
+        case '3':
+          setDisplayMode('wireframe');
+          break;
+        case '4':
+          setDisplayMode('xray');
+          break;
+        default:
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pickFile, preset, setDisplayMode, toggle]);
 
   return (
-    <div
-      className="app-shell"
-      onDragEnter={handleDragEnter}
-      onDragLeave={handleDragLeave}
-      onDragOver={handleDragOver}
-      onDrop={handleDrop}
-    >
-      <Toolbar
-        settings={settings}
-        hasModel={Boolean(model)}
-        isLoading={isLoading}
-        showSidebar={showSidebar}
-        activeModelId={activeModelId}
-        copiedLink={copiedLink}
-        prebakedModels={prebakedModels}
-        localFiles={localFiles}
-        onSelectFile={handleSelectFile}
-        onSelectPrebaked={loadPrebakedModel}
-        onSelectSample={handleSelectSample}
-        onSelectLocalFile={handleSelectLocalFile}
-        onRefreshLocalFiles={refreshLocalFiles}
-        onShareLink={handleShareLink}
-        onChangeDisplayMode={handleChangeDisplayMode}
-        onToggleSetting={handleToggleSetting}
-        onCameraPreset={handleCameraPreset}
-        onToggleSidebar={() => setShowSidebar((v) => !v)}
+    <div className="app">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".step,.stp,.s3dz"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void openFile(f);
+          e.target.value = '';
+        }}
       />
 
-      <main className="workspace">
-        <div className="viewport-container">
-          <StepViewport
-            model={model}
+      <div className="stage">
+        <StepViewport model={model} settings={settings} cameraCommand={cameraCommand} />
+      </div>
+
+      {!model && !loading && (
+        <EmptyState
+          dragging={dragging}
+          recents={recents}
+          prebaked={prebaked}
+          onPickFile={pickFile}
+          onOpenSample={openSample}
+          onOpenRecent={openRecent}
+          onDeleteRecent={deleteRecent}
+          onOpenPrebaked={openPrebaked}
+        />
+      )}
+
+      <TopBar
+        model={model}
+        recents={recents}
+        prebaked={prebaked}
+        inspectorOpen={inspectorOpen}
+        canShare={Boolean(activePrebakedId)}
+        copied={copied}
+        onPickFile={pickFile}
+        onOpenRecent={openRecent}
+        onOpenPrebaked={openPrebaked}
+        onToggleInspector={() => setInspectorOpen((v) => !v)}
+        onShare={share}
+      />
+
+      {model && (
+        <>
+          <ToolDock
             settings={settings}
-            cameraCommand={cameraCommand}
+            onDisplayMode={setDisplayMode}
+            onToggle={toggle}
+            onFit={() => preset('fit')}
           />
+          <ViewBar onPreset={preset} />
+        </>
+      )}
 
-          {isLoading && (
-            <div className="status-overlay" role="status">
-              <div className="spinner" />
-              <span>{loadingStage || 'กำลังโหลดโมเดล 3D...'}</span>
-            </div>
-          )}
+      {inspectorOpen && (
+        <Inspector
+          model={model}
+          settings={settings}
+          quality={quality}
+          canReprocess={Boolean(lastFileRef.current)}
+          onQuality={changeQuality}
+          onUpdate={updateSettings}
+          onClose={() => setInspectorOpen(false)}
+        />
+      )}
 
-          {errorMsg && !isLoading && (
-            <div className="status-overlay error" role="alert">
-              <AlertCircle size={17} style={{ flexShrink: 0 }} />
-              <span style={{ flex: 1 }}>{errorMsg}</span>
-              <button
-                className="btn"
-                style={{ height: 26, padding: '0 8px' }}
-                onClick={() => setErrorMsg(null)}
-              >
-                ปิด
-              </button>
-            </div>
-          )}
+      {loading && <LoadingCard title={loading.title} stage={loading.stage} startedAt={loading.startedAt} />}
 
-          {!model && !isLoading && (
-            <div className="empty-state">
-              <div className="empty-card">
-                <div className="empty-icon">
-                  <Box size={28} />
-                </div>
-                <h2>เปิดไฟล์ STEP เพื่อดูโมเดล 3D</h2>
-                <p>
-                  เลือกโมเดลที่เตรียมไว้พร้อมเปิดทันที หรือลากไฟล์{' '}
-                  <strong>.step</strong> / <strong>.stp</strong> มาวางที่หน้าจอนี้
-                </p>
-
-                <input
-                  ref={emptyFileInputRef}
-                  type="file"
-                  accept=".step,.stp,.STEP,.STP"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      handleSelectFile(f);
-                      e.target.value = '';
-                    }
-                  }}
-                />
-
-                <div className="empty-actions">
-                  {prebakedModels.map((entry) => (
-                    <button
-                      key={entry.id}
-                      className="btn btn-primary"
-                      onClick={() => loadPrebakedModel(entry)}
-                    >
-                      <Zap size={14} />
-                      {entry.name}
-                    </button>
-                  ))}
-                  <button
-                    className="btn"
-                    onClick={() => emptyFileInputRef.current?.click()}
-                  >
-                    <FolderOpen size={15} />
-                    เลือกไฟล์ .STEP / .STP
-                  </button>
-                  {SAMPLE_STEPS.map((sample) => (
-                    <button
-                      key={sample.id}
-                      className="btn"
-                      onClick={() => handleSelectSample(sample.id)}
-                    >
-                      <Sparkles size={14} />
-                      {sample.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {model && (
-            <>
-              <div className="camera-hud" aria-label="มุมกล้องมาตรฐาน">
-                <button className="btn" onClick={() => handleCameraPreset('iso')}>
-                  Iso
-                </button>
-                <button className="btn" onClick={() => handleCameraPreset('front')}>
-                  Front
-                </button>
-                <button className="btn" onClick={() => handleCameraPreset('top')}>
-                  Top
-                </button>
-                <button className="btn" onClick={() => handleCameraPreset('right')}>
-                  Right
-                </button>
-                <button className="btn hide-mobile" onClick={() => handleCameraPreset('left')}>
-                  Left
-                </button>
-                <button className="btn hide-mobile" onClick={() => handleCameraPreset('back')}>
-                  Back
-                </button>
-                <button className="btn" onClick={() => handleCameraPreset('fit')}>
-                  Fit
-                </button>
-              </div>
-
-              <div className="controls-hint">
-                <span className="desktop-only-hint">
-                  <span>
-                    <kbd>ลากซ้าย</kbd>หมุน
-                  </span>
-                  <span>
-                    <kbd>ลากขวา</kbd>เลื่อน
-                  </span>
-                  <span>
-                    <kbd>Scroll</kbd>ซูม
-                  </span>
-                </span>
-                <span className="mobile-only-hint">1 นิ้วหมุน · 2 นิ้วซูม/เลื่อน</span>
-              </div>
-            </>
-          )}
+      {error && !loading && (
+        <div className="toast glass" role="alert">
+          <AlertCircle size={18} />
+          <span>{error}</span>
+          <button className="btn icon ghost sm" onClick={() => setError(null)} aria-label="ปิด">
+            <X size={15} />
+          </button>
         </div>
+      )}
 
-        {showSidebar && (
-          <>
-            <div className="mobile-backdrop" onClick={() => setShowSidebar(false)} />
-            <Sidebar
-              model={model}
-              settings={settings}
-              isLoading={isLoading}
-              canRetessellate={Boolean(activeSourceRef.current)}
-              onUpdateSettings={handleUpdateSettings}
-              onRetessellate={handleRetessellate}
-            />
-          </>
-        )}
-      </main>
-
-      <DropOverlay visible={isDragging} />
+      <DropOverlay visible={dragging && Boolean(model)} />
     </div>
   );
 }

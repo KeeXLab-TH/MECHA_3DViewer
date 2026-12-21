@@ -25,10 +25,13 @@ self.onmessage = async (event: MessageEvent<WorkerParseRequest>) => {
   };
 
   try {
-    postProgress('กำลังโหลดโมดูล Rust WebAssembly...');
-    await ensureWasmInitialized();
+    postProgress('กำลังเตรียมตัวประมวลผล...');
+    const [stepText] = await Promise.all([
+      typeof req.source === 'string' ? Promise.resolve(req.source) : req.source.text(),
+      ensureWasmInitialized(),
+    ]);
 
-    const wasmResult = parse_step(req.stepText, req.tolerance, (stage: string) => {
+    const wasmResult = parse_step(stepText, req.tolerance, (stage: string) => {
       postProgress(stage);
     });
 
