@@ -398,20 +398,30 @@ export async function isModelPubliclyShared(modelId: string): Promise<boolean> {
   return info.isPublic;
 }
 
-export async function listPublicModelIds(): Promise<Set<string>> {
-  if (!dbInstance) return new Set();
+export async function listPublicModelMap(): Promise<Map<string, string | null>> {
+  if (!dbInstance) return new Map();
   try {
     const snap = await withTimeout(getDocs(collection(dbInstance, 'shared_models')), 8000);
-    const ids = new Set<string>();
+    const map = new Map<string, string | null>();
     for (const d of snap.docs) {
-      if (d.data().isPublic === true) {
-        ids.add(d.id);
+      const data = d.data();
+      if (data.isPublic === true) {
+        const name =
+          typeof data.sharedByName === 'string' && data.sharedByName.trim()
+            ? data.sharedByName.trim()
+            : null;
+        map.set(d.id, name);
       }
     }
-    return ids;
+    return map;
   } catch {
-    return new Set();
+    return new Map();
   }
+}
+
+export async function listPublicModelIds(): Promise<Set<string>> {
+  const map = await listPublicModelMap();
+  return new Set(map.keys());
 }
 
 export async function setModelPublicShare(

@@ -12,7 +12,7 @@ import { AdminModal } from './components/AdminModal';
 import { ShareModal } from './components/ShareModal';
 import {
   getPublicModelShareInfo,
-  listPublicModelIds,
+  listPublicModelMap,
   logoutFirebase,
   setModelPublicShare,
   subscribeAuthProfile,
@@ -111,7 +111,8 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [recents, setRecents] = useState<RecentEntry[]>([]);
   const [prebaked, setPrebaked] = useState<PrebakedModelEntry[]>([]);
-  const [publicModelIds, setPublicModelIds] = useState<Set<string>>(new Set());
+  const [publicModelMap, setPublicModelMap] = useState<Map<string, string | null>>(new Map());
+  const publicModelIds = useMemo(() => new Set(publicModelMap.keys()), [publicModelMap]);
   const [activePrebakedId, setActivePrebakedId] = useState<string | null>(null);
   const [shareTargetModal, setShareTargetModal] = useState<{
     id: string;
@@ -444,17 +445,17 @@ export default function App() {
     (async () => {
       const wantedParam = new URLSearchParams(window.location.search).get('model')?.trim() ?? '';
 
-      const [initialRecents, manifest, pubIds] = await Promise.all([
+      const [initialRecents, manifest, pubMap] = await Promise.all([
         listRecent(),
         fetch('/models/manifest.json', { cache: 'no-cache' })
           .then((r) => (r.ok ? (r.json() as Promise<PrebakedManifest>) : null))
           .catch(() => null),
-        listPublicModelIds(),
+        listPublicModelMap(),
       ]);
 
       if (cancelled) return;
       setRecents(initialRecents);
-      setPublicModelIds(pubIds);
+      setPublicModelMap(pubMap);
       const models = Array.isArray(manifest?.models) ? manifest.models : [];
       setPrebaked(models);
 
@@ -608,9 +609,9 @@ export default function App() {
       const sharerName = `${authUser.firstName} ${authUser.lastName}`.trim() || authUser.username;
       try {
         await setModelPublicShare(modelId, modelName, nextPublic, authUser.id, sharerName);
-        setPublicModelIds((prev) => {
-          const next = new Set(prev);
-          if (nextPublic) next.add(modelId);
+        setPublicModelMap((prev) => {
+          const next = new Map(prev);
+          if (nextPublic) next.set(modelId, sharerName);
           else next.delete(modelId);
           return next;
         });
@@ -641,6 +642,12 @@ export default function App() {
     const slug = model.displayName.trim().replace(/\.(step|stp|s3dz)$/i, '');
     return { id: slug || 'model', name: model.displayName, isPublished: false };
   }, [activePrebakedId, model, prebaked]);
+
+  const activeSharedByName = useMemo(() => {
+    if (!authUser) return guestSharedByName;
+    if (!activeShareTarget) return null;
+    return publicModelMap.get(activeShareTarget.id) ?? null;
+  }, [activeShareTarget, authUser, guestSharedByName, publicModelMap]);
 
   const share = useCallback(() => {
     if (!activeShareTarget) return;
@@ -759,7 +766,8 @@ export default function App() {
 
       <TopBar
         user={authUser}
-        sharedByName={guestSharedByName}
+        sharedByName={activeSharedByName}
+        isPublicView={Boolean((!authUser && guestAllowed) || (activeShareTarget && publicModelIds.has(activeShareTarget.id)))}
         model={model}
         recents={recents}
         prebaked={visiblePrebaked}
@@ -832,7 +840,7 @@ export default function App() {
           prebaked={prebaked}
           onClose={() => {
             setAdminOpen(false);
-            void listPublicModelIds().then(setPublicModelIds);
+            void listPublicModelMap().then(setPublicModelMap);
           }}
         />
       )}

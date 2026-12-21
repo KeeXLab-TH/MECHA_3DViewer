@@ -2067,8 +2067,13 @@ button {
     right: 8px;
     height: 56px;
   }
-  .logo-text {
-    display: none;
+  .logo {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+  .logo-text strong {
+    font-size: 13.5px;
   }
   .tool-dock {
     left: 8px;
