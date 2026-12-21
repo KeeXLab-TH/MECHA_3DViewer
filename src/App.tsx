@@ -9,6 +9,7 @@ import { LoadingCard } from './components/LoadingCard';
 import { DropOverlay } from './components/DropOverlay';
 import { AuthGate } from './components/AuthGate';
 import { AdminModal } from './components/AdminModal';
+import { logoutFirebase, subscribeAuthProfile } from './lib/firebase';
 import { SAMPLE_STEPS } from './samples/sampleSteps';
 import {
   decodePrebakedStepMesh,
@@ -350,28 +351,15 @@ export default function App() {
     return prebaked.filter((p) => !recentNames.has(normalizeModelName(p.name)));
   }, [prebaked, recents]);
 
-  // ----- Verify session on startup before loading models or viewer -----
+  // ----- Verify Firebase session & live approval status on startup -----
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const resp = await fetch('/api/auth/me', {
-          cache: 'no-cache',
-          credentials: 'same-origin',
-        });
-        const data = (await resp.json()) as { authenticated?: boolean; user?: AuthUser | null };
-        if (!cancelled && data.authenticated && data.user) {
-          setAuthUser(data.user);
-        }
-      } catch {
-        // treat as unauthenticated
-      } finally {
-        if (!cancelled) setAuthChecking(false);
+    return subscribeAuthProfile(({ loading: checking, user }) => {
+      setAuthChecking(checking);
+      setAuthUser(user);
+      if (!user) {
+        setAdminOpen(false);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    });
   }, []);
 
   // ----- Startup: open only if URL specifies /?model=<name>; otherwise stay on normal home screen -----
@@ -491,11 +479,7 @@ export default function App() {
   }, []);
 
   const logout = useCallback(async () => {
-    try {
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-    } catch {
-      // ignore
-    }
+    await logoutFirebase().catch(() => {});
     requestIdRef.current += 1;
     setAuthUser(null);
     setAdminOpen(false);

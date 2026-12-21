@@ -13,6 +13,11 @@ import {
   UserPlus,
 } from 'lucide-react';
 import type { AuthUser } from '../types/auth';
+import {
+  isFirebaseConfigured,
+  loginWithFirebase,
+  registerWithFirebase,
+} from '../lib/firebase';
 
 interface AuthGateProps {
   onSuccess: (user: AuthUser) => void;
@@ -53,21 +58,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onSuccess }) => {
     setBusy(true);
 
     try {
-      const resp = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ identifier, password: loginPassword }),
-      });
-      const data = (await resp.json()) as { user?: AuthUser; error?: string };
-      if (!resp.ok || !data.user) {
-        setError(data.error || 'เข้าสู่ระบบไม่สำเร็จ');
-        return;
-      }
+      const user = await loginWithFirebase(identifier, loginPassword);
       setLoginPassword('');
-      onSuccess(data.user);
-    } catch {
-      setError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้');
+      onSuccess(user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'เข้าสู่ระบบไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
@@ -85,34 +80,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onSuccess }) => {
 
     setBusy(true);
     try {
-      const resp = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({
-          username,
-          email,
-          password: regPassword,
-          firstName,
-          lastName,
-          phone,
-        }),
+      const res = await registerWithFirebase({
+        username,
+        email,
+        password: regPassword,
+        firstName,
+        lastName,
+        phone,
       });
-      const data = (await resp.json()) as { message?: string; error?: string };
-      if (!resp.ok) {
-        setError(data.error || 'สมัครสมาชิกไม่สำเร็จ');
-        return;
-      }
-
       setRegPassword('');
       setConfirmPassword('');
       setMode('login');
       setIdentifier(username || email);
-      setNotice(
-        data.message || 'สมัครสมาชิกสำเร็จ กรุณารอผู้ดูแลระบบ (Admin) อนุมัติก่อนเข้าใช้งาน'
-      );
-    } catch {
-      setError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้');
+      setNotice(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'สมัครสมาชิกไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
@@ -151,6 +133,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onSuccess }) => {
             สมัครสมาชิก
           </button>
         </div>
+
+        {!isFirebaseConfigured && (
+          <div className="auth-alert error" role="alert">
+            <AlertCircle size={16} />
+            <span>
+              ยังไม่ได้ตั้งค่า Firebase (กรุณาเพิ่มตัวแปร VITE_FIREBASE_* ใน Environment Variables)
+            </span>
+          </div>
+        )}
 
         {error && (
           <div className="auth-alert error" role="alert">
@@ -338,7 +329,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onSuccess }) => {
 
         <div className="auth-foot">
           <ShieldCheck size={14} />
-          <span>รหัสผ่านถูกเข้ารหัสแบบ Hash (scrypt) และต้องผ่านการอนุมัติจาก Admin</span>
+          <span>รหัสผ่านเข้ารหัสด้วย Firebase Auth (scrypt) และต้องผ่านการอนุมัติจาก Admin</span>
         </div>
       </div>
     </div>

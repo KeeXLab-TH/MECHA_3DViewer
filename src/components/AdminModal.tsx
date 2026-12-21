@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthUser, UserStatus } from '../types/auth';
+import { listAllUsersAdmin, updateUserAdmin } from '../lib/firebase';
 
 interface AdminModalProps {
   currentUser: AuthUser;
@@ -31,15 +32,10 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
     setLoading(true);
     setError(null);
     try {
-      const resp = await fetch('/api/admin/users', { credentials: 'same-origin' });
-      const data = (await resp.json()) as { users?: AuthUser[]; error?: string };
-      if (!resp.ok || !data.users) {
-        setError(data.error || 'โหลดรายชื่อผู้ใช้ไม่สำเร็จ');
-      } else {
-        setUsers(data.users);
-      }
-    } catch {
-      setError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้');
+      const list = await listAllUsersAdmin();
+      setUsers(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'โหลดรายชื่อผู้ใช้ไม่สำเร็จ');
     } finally {
       setLoading(false);
     }
@@ -50,29 +46,19 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
   }, [loadUsers]);
 
   const runAction = async (
-    userId: string,
+    target: AuthUser,
     action: 'approve' | 'reject' | 'delete' | 'make_admin' | 'make_user'
   ) => {
     if (action === 'delete' && !window.confirm('ต้องการลบบัญชีผู้ใช้นี้ถาวรใช่หรือไม่?')) {
       return;
     }
-    setBusyId(userId);
+    setBusyId(target.id);
     setError(null);
     try {
-      const resp = await fetch('/api/admin/users', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ userId, action }),
-      });
-      const data = (await resp.json()) as { users?: AuthUser[]; error?: string };
-      if (!resp.ok || !data.users) {
-        setError(data.error || 'ดำเนินการไม่สำเร็จ');
-      } else {
-        setUsers(data.users);
-      }
-    } catch {
-      setError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้');
+      await updateUserAdmin(target, action);
+      await loadUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ดำเนินการไม่สำเร็จ');
     } finally {
       setBusyId(null);
     }
@@ -205,7 +191,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
                       <button
                         className="btn sm-pill ok"
                         disabled={isBusy}
-                        onClick={() => void runAction(u.id, 'approve')}
+                        onClick={() => void runAction(u, 'approve')}
                       >
                         <Check size={14} />
                         อนุมัติ
@@ -215,7 +201,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
                       <button
                         className="btn sm-pill warn"
                         disabled={isBusy}
-                        onClick={() => void runAction(u.id, 'reject')}
+                        onClick={() => void runAction(u, 'reject')}
                       >
                         <UserX size={14} />
                         {u.status === 'pending' ? 'ปฏิเสธ' : 'ระงับ'}
@@ -226,7 +212,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
                         className="btn sm-pill"
                         disabled={isBusy}
                         onClick={() =>
-                          void runAction(u.id, u.role === 'admin' ? 'make_user' : 'make_admin')
+                          void runAction(u, u.role === 'admin' ? 'make_user' : 'make_admin')
                         }
                         title={u.role === 'admin' ? 'ลดเป็นสมาชิกทั่วไป' : 'ตั้งเป็น Admin'}
                       >
@@ -238,7 +224,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
                       <button
                         className="btn icon sm danger-btn"
                         disabled={isBusy}
-                        onClick={() => void runAction(u.id, 'delete')}
+                        onClick={() => void runAction(u, 'delete')}
                         title="ลบบัญชีถาวร"
                         aria-label={`ลบ ${u.username}`}
                       >
