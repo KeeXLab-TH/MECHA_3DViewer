@@ -401,6 +401,7 @@ export async function isModelPubliclyShared(modelId: string): Promise<boolean> {
 export async function listPublicModelMap(currentUser?: {
   id: string;
   fullName: string;
+  isAdmin?: boolean;
 }): Promise<Map<string, string | null>> {
   if (!dbInstance) return new Map();
   try {
@@ -413,12 +414,27 @@ export async function listPublicModelMap(currentUser?: {
           typeof data.sharedByName === 'string' && data.sharedByName.trim()
             ? data.sharedByName.trim()
             : null;
-        // Auto-backfill sharedByName for models shared before this field existed
-        if (!name && currentUser && data.updatedBy === currentUser.id && currentUser.fullName) {
-          name = currentUser.fullName;
-          void updateDoc(doc(dbInstance, 'shared_models', d.id), {
-            sharedByName: currentUser.fullName,
-          }).catch(() => {});
+        if (!name && currentUser) {
+          if (data.updatedBy && data.updatedBy !== currentUser.id && currentUser.isAdmin) {
+            try {
+              const ownerSnap = await getDoc(doc(dbInstance, 'users', String(data.updatedBy)));
+              if (ownerSnap.exists()) {
+                const od = ownerSnap.data();
+                const resolved = `${String(od.firstName ?? '')} ${String(od.lastName ?? '')}`.trim();
+                if (resolved) name = resolved;
+              }
+            } catch {
+              // ignore
+            }
+          }
+          if (!name && (data.updatedBy === currentUser.id || currentUser.isAdmin) && currentUser.fullName) {
+            name = currentUser.fullName;
+          }
+          if (name) {
+            void updateDoc(doc(dbInstance, 'shared_models', d.id), {
+              sharedByName: name,
+            }).catch(() => {});
+          }
         }
         map.set(d.id, name);
       }

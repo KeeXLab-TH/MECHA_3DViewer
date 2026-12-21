@@ -6,6 +6,7 @@ interface ShareModalProps {
   modelId: string;
   modelName: string;
   isPublic: boolean;
+  sharedByName?: string | null;
   isPublishedOnServer: boolean;
   canTogglePublic: boolean;
   onTogglePublic: () => Promise<void>;
@@ -16,6 +17,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   modelId,
   modelName,
   isPublic,
+  sharedByName,
   isPublishedOnServer,
   canTogglePublic,
   onTogglePublic,
@@ -100,7 +102,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
               </div>
               <p>
                 {isPublic
-                  ? 'ผู้ที่ไม่มีบัญชีสามารถสแกน QR Code หรือเปิดลิงก์นี้เพื่อดูโมเดล 3D ได้ทันที'
+                  ? sharedByName
+                    ? `ผู้ที่ไม่มีบัญชีสามารถสแกน QR Code เปิดดูได้ (แสดงชื่อ: แชร์โดย ${sharedByName})`
+                    : 'ผู้ที่ไม่มีบัญชีสามารถสแกน QR Code หรือเปิดลิงก์นี้เพื่อดูโมเดล 3D ได้ทันที'
                   : 'เมื่อปิดแชร์สาธารณะ ผู้ที่ไม่มีบัญชีจะเปิดลิงก์นี้ไม่ได้'}
               </p>
             </div>

@@ -448,6 +448,7 @@ export default function App() {
       const currentUserSummary = {
         id: authUser.id,
         fullName: `${authUser.firstName} ${authUser.lastName}`.trim() || authUser.username,
+        isAdmin: authUser.role === 'admin',
       };
       const [initialRecents, manifest, pubMap] = await Promise.all([
         listRecent(),
@@ -831,6 +832,10 @@ export default function App() {
           modelId={shareTargetModal.id}
           modelName={shareTargetModal.name}
           isPublic={publicModelIds.has(shareTargetModal.id) || (!authUser && guestAllowed)}
+          sharedByName={
+            publicModelMap.get(shareTargetModal.id) ??
+            (!authUser ? guestSharedByName : null)
+          }
           isPublishedOnServer={shareTargetModal.isPublished}
           canTogglePublic={Boolean(authUser?.canShare)}
           onTogglePublic={() => toggleShareById(shareTargetModal.id, shareTargetModal.name)}
@@ -849,6 +854,7 @@ export default function App() {
                 id: authUser.id,
                 fullName:
                   `${authUser.firstName} ${authUser.lastName}`.trim() || authUser.username,
+                isAdmin: authUser.role === 'admin',
               }).then(setPublicModelMap);
             }
           }}
