@@ -1,5 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Clock, FolderOpen, PanelRight, Share2, Check, Zap, Box, Trash2, Shield, LogOut } from 'lucide-react';
+import {
+  Clock,
+  FolderOpen,
+  PanelRight,
+  Share2,
+  Check,
+  Zap,
+  Box,
+  Trash2,
+  Shield,
+  LogOut,
+  LogIn,
+} from 'lucide-react';
 import type { ParsedStepModel } from '../types/step';
 import type { AuthUser } from '../types/auth';
 import type { RecentEntry } from '../utils/modelCache';
@@ -7,7 +19,7 @@ import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
 import { fmtBytes, fmtCompact, timeAgo } from '../utils/format';
 
 interface TopBarProps {
-  user: AuthUser;
+  user: AuthUser | null;
   model: ParsedStepModel | null;
   recents: RecentEntry[];
   prebaked: PrebakedModelEntry[];
@@ -23,6 +35,7 @@ interface TopBarProps {
   onGoHome: () => void;
   onOpenAdmin: () => void;
   onLogout: () => void;
+  onRequireLogin: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -42,6 +55,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onGoHome,
   onOpenAdmin,
   onLogout,
+  onRequireLogin,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -85,73 +99,75 @@ export const TopBar: React.FC<TopBarProps> = ({
       )}
 
       <div className="topbar-right">
-        <div className="menu-wrap" ref={menuRef}>
-          {hasMenu && (
-            <button
-              className={`btn ghost ${menuOpen ? 'active' : ''}`}
-              onClick={() => setMenuOpen((v) => !v)}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-            >
-              <Clock size={15} />
-              <span className="hide-sm">ไฟล์ล่าสุด</span>
-            </button>
-          )}
-          {menuOpen && (
-            <div className="menu glass" role="menu">
-              {recents.length > 0 && <div className="menu-title">เปิดล่าสุด (เปิดทันที)</div>}
-              {recents.map((r) => (
-                <div key={r.key} className="menu-row">
+        {user && (
+          <div className="menu-wrap" ref={menuRef}>
+            {hasMenu && (
+              <button
+                className={`btn ghost ${menuOpen ? 'active' : ''}`}
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+              >
+                <Clock size={15} />
+                <span className="hide-sm">ไฟล์ล่าสุด</span>
+              </button>
+            )}
+            {menuOpen && (
+              <div className="menu glass" role="menu">
+                {recents.length > 0 && <div className="menu-title">เปิดล่าสุด (เปิดทันที)</div>}
+                {recents.map((r) => (
+                  <div key={r.key} className="menu-row">
+                    <button
+                      className="menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenRecent(r);
+                      }}
+                    >
+                      <Zap size={14} className="menu-icon" />
+                      <span className="menu-main">
+                        <span className="menu-name">{r.name}</span>
+                        <span className="menu-sub">
+                          {fmtBytes(r.size)} · {timeAgo(r.savedAt)}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      className="menu-del"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteRecent(r);
+                      }}
+                      title={`ลบ ${r.name}`}
+                      aria-label={`ลบ ${r.name} ออกจากรายการ`}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+                {prebaked.length > 0 && <div className="menu-title">โมเดลที่เผยแพร่</div>}
+                {prebaked.map((p) => (
                   <button
+                    key={p.id}
                     className="menu-item"
                     role="menuitem"
                     onClick={() => {
                       setMenuOpen(false);
-                      onOpenRecent(r);
+                      onOpenPrebaked(p);
                     }}
                   >
-                    <Zap size={14} className="menu-icon" />
+                    <Box size={14} className="menu-icon" />
                     <span className="menu-main">
-                      <span className="menu-name">{r.name}</span>
-                      <span className="menu-sub">
-                        {fmtBytes(r.size)} · {timeAgo(r.savedAt)}
-                      </span>
+                      <span className="menu-name">{p.name}</span>
+                      <span className="menu-sub">{fmtBytes(p.bakedSizeBytes)}</span>
                     </span>
                   </button>
-                  <button
-                    className="menu-del"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteRecent(r);
-                    }}
-                    title={`ลบ ${r.name}`}
-                    aria-label={`ลบ ${r.name} ออกจากรายการ`}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              ))}
-              {prebaked.length > 0 && <div className="menu-title">โมเดลที่เผยแพร่</div>}
-              {prebaked.map((p) => (
-                <button
-                  key={p.id}
-                  className="menu-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenPrebaked(p);
-                  }}
-                >
-                  <Box size={14} className="menu-icon" />
-                  <span className="menu-main">
-                    <span className="menu-name">{p.name}</span>
-                    <span className="menu-sub">{fmtBytes(p.bakedSizeBytes)}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {canShare && (
           <button className={`btn ghost ${copied ? 'active' : ''}`} onClick={onShare}>
@@ -160,10 +176,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        <button className="btn primary" onClick={onPickFile}>
-          <FolderOpen size={15} />
-          <span>เปิดไฟล์</span>
-        </button>
+        {user && (
+          <button className="btn primary" onClick={onPickFile}>
+            <FolderOpen size={15} />
+            <span>เปิดไฟล์</span>
+          </button>
+        )}
 
         <button
           className={`btn icon ghost ${inspectorOpen ? 'active' : ''}`}
@@ -174,7 +192,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <PanelRight size={17} />
         </button>
 
-        {user.role === 'admin' && (
+        {user?.role === 'admin' && (
           <button
             className="btn ghost"
             onClick={onOpenAdmin}
@@ -185,14 +203,21 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        <button
-          className="btn icon ghost"
-          onClick={onLogout}
-          title={`ออกจากระบบ (${user.firstName} ${user.lastName})`}
-          aria-label="ออกจากระบบ"
-        >
-          <LogOut size={16} />
-        </button>
+        {user ? (
+          <button
+            className="btn icon ghost"
+            onClick={onLogout}
+            title={`ออกจากระบบ (${user.firstName} ${user.lastName})`}
+            aria-label="ออกจากระบบ"
+          >
+            <LogOut size={16} />
+          </button>
+        ) : (
+          <button className="btn primary" onClick={onRequireLogin}>
+            <LogIn size={15} />
+            <span>เข้าสู่ระบบ</span>
+          </button>
+        )}
       </div>
     </header>
   );

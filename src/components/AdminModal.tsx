@@ -1,49 +1,66 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  Copy,
+  Globe,
+  Lock,
   RefreshCw,
   Search,
   Shield,
   ShieldAlert,
   Trash2,
   UserCheck,
+  Users,
   UserX,
   X,
 } from 'lucide-react';
 import type { AuthUser, UserStatus } from '../types/auth';
-import { listAllUsersAdmin, updateUserAdmin } from '../lib/firebase';
+import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
+import {
+  listAllUsersAdmin,
+  listPublicModelIds,
+  setModelPublicShare,
+  updateUserAdmin,
+} from '../lib/firebase';
+import { fmtBytes, fmtCompact } from '../utils/format';
 
 interface AdminModalProps {
   currentUser: AuthUser;
+  prebaked: PrebakedModelEntry[];
   onClose: () => void;
 }
 
+type AdminSection = 'users' | 'shares';
 type FilterTab = 'all' | UserStatus;
 
-export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) => {
+export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, prebaked, onClose }) => {
+  const [section, setSection] = useState<AdminSection>('users');
   const [users, setUsers] = useState<AuthUser[]>([]);
+  const [publicIds, setPublicIds] = useState<Set<string>>(new Set());
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<FilterTab>('pending');
   const [query, setQuery] = useState('');
 
-  const loadUsers = useCallback(async () => {
+  const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const list = await listAllUsersAdmin();
+      const [list, pub] = await Promise.all([listAllUsersAdmin(), listPublicModelIds()]);
       setUsers(list);
+      setPublicIds(pub);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'โหลดรายชื่อผู้ใช้ไม่สำเร็จ');
+      setError(err instanceof Error ? err.message : 'โหลดข้อมูลไม่สำเร็จ');
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadUsers();
-  }, [loadUsers]);
+    void loadAll();
+  }, [loadAll]);
 
   const runAction = async (
     target: AuthUser,
@@ -56,11 +73,41 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
     setError(null);
     try {
       await updateUserAdmin(target, action);
-      await loadUsers();
+      await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ดำเนินการไม่สำเร็จ');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const togglePublicShare = async (model: PrebakedModelEntry) => {
+    const nextPublic = !publicIds.has(model.id);
+    setBusyId(model.id);
+    setError(null);
+    try {
+      await setModelPublicShare(model.id, model.name, nextPublic, currentUser.id);
+      setPublicIds((prev) => {
+        const next = new Set(prev);
+        if (nextPublic) next.add(model.id);
+        else next.delete(model.id);
+        return next;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'เปลี่ยนสถานะการแชร์ไม่สำเร็จ');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const copyShareUrl = async (modelId: string) => {
+    const url = `${window.location.origin}/?model=${encodeURIComponent(modelId)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(modelId);
+      setTimeout(() => setCopiedId((prev) => (prev === modelId ? null : prev)), 1800);
+    } catch {
+      window.prompt('คัดลอกลิงก์แชร์สาธารณะ:', url);
     }
   };
 
@@ -99,9 +146,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
           <div className="admin-head-actions">
             <button
               className="btn icon ghost"
-              onClick={() => void loadUsers()}
-              title="รีเฟรชรายชื่อ"
-              aria-label="รีเฟรชรายชื่อ"
+              onClick={() => void loadAll()}
+              title="รีเฟรชข้อมูล"
+              aria-label="รีเฟรชข้อมูล"
             >
               <RefreshCw size={16} className={loading ? 'spin-icon' : ''} />
             </button>
@@ -111,45 +158,117 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
           </div>
         </div>
 
-        <div className="admin-toolbar">
-          <div className="admin-tabs">
-            {(
-              [
-                ['pending', `รออนุมัติ (${counts.pending})`],
-                ['approved', `อนุมัติแล้ว (${counts.approved})`],
-                ['rejected', `ระงับ/ปฏิเสธ (${counts.rejected})`],
-                ['all', `ทั้งหมด (${counts.all})`],
-              ] as [FilterTab, string][]
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                className={tab === id ? 'active' : ''}
-                onClick={() => setTab(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="admin-search">
-            <Search size={15} />
-            <input
-              type="text"
-              placeholder="ค้นหาชื่อ, username, อีเมล, เบอร์โทร..."
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
+        <div className="admin-section-bar">
+          <button
+            className={`admin-sec-btn ${section === 'users' ? 'active' : ''}`}
+            onClick={() => setSection('users')}
+          >
+            <Users size={15} />
+            <span>อนุมัติสมาชิก ({counts.pending > 0 ? `รอ ${counts.pending}` : counts.all})</span>
+          </button>
+          <button
+            className={`admin-sec-btn ${section === 'shares' ? 'active' : ''}`}
+            onClick={() => setSection('shares')}
+          >
+            <Globe size={15} />
+            <span>แชร์โมเดลสาธารณะ ({publicIds.size}/{prebaked.length})</span>
+          </button>
         </div>
 
+        {section === 'users' && (
+          <div className="admin-toolbar">
+            <div className="admin-tabs">
+              {(
+                [
+                  ['pending', `รออนุมัติ (${counts.pending})`],
+                  ['approved', `อนุมัติแล้ว (${counts.approved})`],
+                  ['rejected', `ระงับ/ปฏิเสธ (${counts.rejected})`],
+                  ['all', `ทั้งหมด (${counts.all})`],
+                ] as [FilterTab, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  className={tab === id ? 'active' : ''}
+                  onClick={() => setTab(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="admin-search">
+              <Search size={15} />
+              <input
+                type="text"
+                placeholder="ค้นหาชื่อ, username, อีเมล, เบอร์โทร..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          </div>
+        )}
+
         {error && (
-          <div className="auth-alert error" style={{ margin: '0 20px 10px' }}>
+          <div className="auth-alert error" style={{ margin: '10px 20px 0' }}>
             <ShieldAlert size={16} />
             <span>{error}</span>
           </div>
         )}
 
-        <div className="admin-list">
+        {section === 'shares' ? (
+          <div className="admin-list">
+            {prebaked.length === 0 ? (
+              <div className="admin-empty">ยังไม่มีโมเดลที่เผยแพร่ในระบบ (public/models)</div>
+            ) : (
+              prebaked.map((m) => {
+                const isPub = publicIds.has(m.id);
+                const isBusy = busyId === m.id;
+                const shareUrl = `/?model=${m.id}`;
+                return (
+                  <div key={m.id} className="admin-user-row">
+                    <div className="admin-user-info">
+                      <div className="admin-user-top">
+                        <strong>{m.name}</strong>
+                        <span className={`badge ${isPub ? 'approved' : 'pending'}`}>
+                          {isPub ? 'เปิดแชร์สาธารณะ' : 'ส่วนตัว (ต้องล็อกอิน)'}
+                        </span>
+                      </div>
+                      <div className="admin-user-meta">
+                        <span>{fmtBytes(m.bakedSizeBytes)}</span>
+                        <span>·</span>
+                        <span>{fmtCompact(m.triangleCount)} สามเหลี่ยม</span>
+                        <span>·</span>
+                        <code>{shareUrl}</code>
+                      </div>
+                    </div>
+
+                    <div className="admin-user-actions">
+                      <button
+                        className={`btn sm-pill ${isPub ? 'warn' : 'ok'}`}
+                        disabled={isBusy}
+                        onClick={() => void togglePublicShare(m)}
+                      >
+                        {isPub ? <Lock size={14} /> : <Globe size={14} />}
+                        {isPub ? 'ปิดแชร์สาธารณะ' : 'เปิดแชร์สาธารณะ'}
+                      </button>
+                      {isPub && (
+                        <button
+                          className="btn sm-pill"
+                          onClick={() => void copyShareUrl(m.id)}
+                          title="คัดลอกลิงก์สำหรับส่งให้คนที่ไม่มีบัญชี"
+                        >
+                          {copiedId === m.id ? <Check size={14} /> : <Copy size={14} />}
+                          {copiedId === m.id ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : (
+          <div className="admin-list">
           {loading && users.length === 0 ? (
             <div className="admin-empty">กำลังโหลดรายชื่อสมาชิก...</div>
           ) : filtered.length === 0 ? (
@@ -236,7 +355,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({ currentUser, onClose }) 
               );
             })
           )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

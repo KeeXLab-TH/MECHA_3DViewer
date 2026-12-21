@@ -815,6 +815,32 @@ button {
   display: flex;
   gap: 4px;
 }
+.admin-section-bar {
+  display: flex;
+  gap: 8px;
+  padding: 10px 20px;
+  background: #eef3fa;
+  border-bottom: 1px solid var(--border);
+}
+.admin-sec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.admin-sec-btn.active {
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: #fff;
+}
 .spin-icon {
   animation: spin 0.9s linear infinite;
 }

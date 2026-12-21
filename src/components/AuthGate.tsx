@@ -20,15 +20,16 @@ import {
 } from '../lib/firebase';
 
 interface AuthGateProps {
+  initialNotice?: string | null;
   onSuccess: (user: AuthUser) => void;
 }
 
 type Mode = 'login' | 'register';
 
-export const AuthGate: React.FC<AuthGateProps> = ({ onSuccess }) => {
+export const AuthGate: React.FC<AuthGateProps> = ({ initialNotice, onSuccess }) => {
   const [mode, setMode] = useState<Mode>('login');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialNotice ?? null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showPass, setShowPass] = useState(false);
 

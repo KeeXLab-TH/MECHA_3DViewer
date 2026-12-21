@@ -356,3 +356,50 @@ export async function updateUserAdmin(
     throw new Error(mapFirebaseError(err));
   }
 }
+
+export async function isModelPubliclyShared(modelId: string): Promise<boolean> {
+  if (!dbInstance || !modelId) return false;
+  try {
+    const snap = await withTimeout(getDoc(doc(dbInstance, 'shared_models', modelId)), 8000);
+    return snap.exists() && snap.data().isPublic === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function listPublicModelIds(): Promise<Set<string>> {
+  if (!dbInstance) return new Set();
+  try {
+    const snap = await withTimeout(getDocs(collection(dbInstance, 'shared_models')), 8000);
+    const ids = new Set<string>();
+    for (const d of snap.docs) {
+      if (d.data().isPublic === true) {
+        ids.add(d.id);
+      }
+    }
+    return ids;
+  } catch {
+    return new Set();
+  }
+}
+
+export async function setModelPublicShare(
+  modelId: string,
+  modelName: string,
+  isPublic: boolean,
+  updatedByUid: string
+): Promise<void> {
+  const { db } = requireFirebase();
+  try {
+    await withTimeout(
+      setDoc(doc(db, 'shared_models', modelId), {
+        isPublic,
+        name: modelName,
+        updatedBy: updatedByUid,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (err) {
+    throw new Error(mapFirebaseError(err));
+  }
+}

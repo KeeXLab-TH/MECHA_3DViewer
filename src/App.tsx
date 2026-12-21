@@ -9,7 +9,11 @@ import { LoadingCard } from './components/LoadingCard';
 import { DropOverlay } from './components/DropOverlay';
 import { AuthGate } from './components/AuthGate';
 import { AdminModal } from './components/AdminModal';
-import { logoutFirebase, subscribeAuthProfile } from './lib/firebase';
+import {
+  isModelPubliclyShared,
+  logoutFirebase,
+  subscribeAuthProfile,
+} from './lib/firebase';
 import { SAMPLE_STEPS } from './samples/sampleSteps';
 import {
   decodePrebakedStepMesh,
@@ -88,6 +92,8 @@ function clearModelUrlParam(): void {
 export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [guestAllowed, setGuestAllowed] = useState(false);
+  const [authGateNotice, setAuthGateNotice] = useState<string | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
 
   const [model, setModel] = useState<ParsedStepModel | null>(null);
@@ -351,18 +357,68 @@ export default function App() {
     return prebaked.filter((p) => !recentNames.has(normalizeModelName(p.name)));
   }, [prebaked, recents]);
 
-  // ----- Verify Firebase session & live approval status on startup -----
+  // ----- Verify Firebase session & check public ?model= guest access on startup -----
   useEffect(() => {
+    let cancelled = false;
     return subscribeAuthProfile(({ loading: checking, user }) => {
-      setAuthChecking(checking);
-      setAuthUser(user);
-      if (!user) {
-        setAdminOpen(false);
+      if (cancelled) return;
+      if (checking) {
+        setAuthChecking(true);
+        return;
       }
-    });
-  }, []);
+      setAuthUser(user);
+      if (user) {
+        setGuestAllowed(false);
+        setAuthGateNotice(null);
+        setAuthChecking(false);
+        return;
+      }
 
-  // ----- Startup: open only if URL specifies /?model=<name>; otherwise stay on normal home screen -----
+      setAdminOpen(false);
+      const wantedParam = new URLSearchParams(window.location.search).get('model')?.trim() ?? '';
+      if (!wantedParam) {
+        setGuestAllowed(false);
+        setAuthChecking(false);
+        return;
+      }
+
+      // Unauthenticated visitor with ?model=... -> allow ONLY if that model is marked public in Firestore
+      (async () => {
+        try {
+          const resp = await fetch('/models/manifest.json', { cache: 'no-cache' });
+          const manifest = resp.ok ? ((await resp.json()) as PrebakedManifest) : null;
+          const models = Array.isArray(manifest?.models) ? manifest.models : [];
+          const wantedNorm = normalizeModelName(wantedParam);
+          const match = models.find(
+            (m) =>
+              normalizeModelName(m.id) === wantedNorm || normalizeModelName(m.name) === wantedNorm
+          );
+          if (match) {
+            const isPub = await isModelPubliclyShared(match.id);
+            if (!cancelled && isPub) {
+              setPrebaked(models);
+              setGuestAllowed(true);
+              setAuthChecking(false);
+              void openPrebaked(match, { remember: false, syncUrl: true });
+              return;
+            }
+          }
+          if (!cancelled) {
+            setGuestAllowed(false);
+            setAuthGateNotice('โมเดลนี้ไม่ได้เปิดแชร์สาธารณะ กรุณาเข้าสู่ระบบเพื่อเปิดดู');
+          }
+        } catch {
+          if (!cancelled) {
+            setGuestAllowed(false);
+          }
+        } finally {
+          if (!cancelled) setAuthChecking(false);
+        }
+      })();
+    });
+  }, [openPrebaked]);
+
+  // ----- Startup for signed-in users: open only if URL specifies /?model=<name>; otherwise stay on normal home screen -----
   useEffect(() => {
     if (!authUser) return;
     let cancelled = false;
@@ -469,6 +525,12 @@ export default function App() {
   }, [openFile]);
 
   const goHome = useCallback(() => {
+    if (!authUser) {
+      setGuestAllowed(false);
+      setModel(null);
+      clearModelUrlParam();
+      return;
+    }
     requestIdRef.current += 1;
     setModel(null);
     setActivePrebakedId(null);
@@ -476,6 +538,11 @@ export default function App() {
     setError(null);
     lastFileRef.current = null;
     clearModelUrlParam();
+  }, [authUser]);
+
+  const requireLogin = useCallback(() => {
+    setGuestAllowed(false);
+    setAuthGateNotice(null);
   }, []);
 
   const logout = useCallback(async () => {
@@ -590,11 +657,18 @@ export default function App() {
     );
   }
 
-  if (!authUser) {
+  if (!authUser && !guestAllowed) {
     return (
       <div className="app">
         <div className="stage" />
-        <AuthGate onSuccess={(u) => setAuthUser(u)} />
+        <AuthGate
+          initialNotice={authGateNotice}
+          onSuccess={(u) => {
+            setAuthGateNotice(null);
+            setGuestAllowed(false);
+            setAuthUser(u);
+          }}
+        />
       </div>
     );
   }
@@ -617,7 +691,7 @@ export default function App() {
         <StepViewport model={model} settings={settings} cameraCommand={cameraCommand} />
       </div>
 
-      {!model && !loading && (
+      {!model && !loading && authUser && (
         <EmptyState
           dragging={dragging}
           recents={recents}
@@ -647,6 +721,7 @@ export default function App() {
         onGoHome={goHome}
         onOpenAdmin={() => setAdminOpen(true)}
         onLogout={() => void logout()}
+        onRequireLogin={requireLogin}
       />
 
       {model && (
@@ -685,8 +760,12 @@ export default function App() {
         </div>
       )}
 
-      {adminOpen && authUser.role === 'admin' && (
-        <AdminModal currentUser={authUser} onClose={() => setAdminOpen(false)} />
+      {adminOpen && authUser?.role === 'admin' && (
+        <AdminModal
+          currentUser={authUser}
+          prebaked={prebaked}
+          onClose={() => setAdminOpen(false)}
+        />
       )}
 
       <DropOverlay visible={dragging && Boolean(model)} />

@@ -40,5 +40,12 @@ service cloud.firestore {
       // Only approved admins can approve, reject, or change roles
       allow update, delete: if isApprovedAdmin();
     }
+
+    // Public share flags per prebaked model ID (e.g. shared_models/Assem_4S)
+    match /shared_models/{modelId} {
+      allow get: if true;
+      allow list: if isSignedIn();
+      allow create, update, delete: if isApprovedAdmin();
+    }
   }
 }
