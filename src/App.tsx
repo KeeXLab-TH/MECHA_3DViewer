@@ -9,6 +9,7 @@ import { LoadingCard } from './components/LoadingCard';
 import { DropOverlay } from './components/DropOverlay';
 import { AuthGate } from './components/AuthGate';
 import { AdminModal } from './components/AdminModal';
+import { ShareModal } from './components/ShareModal';
 import {
   isModelPubliclyShared,
   listPublicModelIds,
@@ -111,7 +112,12 @@ export default function App() {
   const [prebaked, setPrebaked] = useState<PrebakedModelEntry[]>([]);
   const [publicModelIds, setPublicModelIds] = useState<Set<string>>(new Set());
   const [activePrebakedId, setActivePrebakedId] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [shareTargetModal, setShareTargetModal] = useState<{
+    id: string;
+    name: string;
+    isPublished: boolean;
+  } | null>(null);
+  const [copied] = useState(false);
   const [cameraCommand, setCameraCommand] = useState<{ preset: CameraPreset; seq: number } | null>(
     null
   );
@@ -587,19 +593,19 @@ export default function App() {
     []
   );
 
-  const togglePrebakedPublicShare = useCallback(
-    async (entry: PrebakedModelEntry) => {
+  const toggleShareById = useCallback(
+    async (modelId: string, modelName: string) => {
       if (!authUser || !authUser.canShare) {
         setError('บัญชีของคุณไม่ได้รับสิทธิ์เปิดแชร์สาธารณะ');
         return;
       }
-      const nextPublic = !publicModelIds.has(entry.id);
+      const nextPublic = !publicModelIds.has(modelId);
       try {
-        await setModelPublicShare(entry.id, entry.name, nextPublic, authUser.id);
+        await setModelPublicShare(modelId, modelName, nextPublic, authUser.id);
         setPublicModelIds((prev) => {
           const next = new Set(prev);
-          if (nextPublic) next.add(entry.id);
-          else next.delete(entry.id);
+          if (nextPublic) next.add(modelId);
+          else next.delete(modelId);
           return next;
         });
       } catch (err) {
@@ -609,28 +615,31 @@ export default function App() {
     [authUser, publicModelIds]
   );
 
-  const share = useCallback(async () => {
-    const shareUrl = new URL(window.location.href);
+  const activeShareTarget = useMemo(() => {
+    if (!model) return null;
     if (activePrebakedId) {
-      shareUrl.searchParams.set('model', activePrebakedId);
+      const found = prebaked.find((p) => p.id === activePrebakedId);
+      return {
+        id: activePrebakedId,
+        name: found?.name ?? model.displayName,
+        isPublished: true,
+      };
     }
-    const url = shareUrl.toString();
-    if (navigator.share && window.innerWidth < 900) {
-      try {
-        await navigator.share({ title: model?.displayName ?? 'Initial 3D Viewer', url });
-        return;
-      } catch {
-        // fall through to clipboard
-      }
+    const norm = normalizeModelName(model.displayName);
+    const matched = prebaked.find(
+      (p) => normalizeModelName(p.id) === norm || normalizeModelName(p.name) === norm
+    );
+    if (matched) {
+      return { id: matched.id, name: matched.name, isPublished: true };
     }
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      window.prompt('คัดลอกลิงก์นี้เพื่อส่งให้คนอื่น:', url);
-    }
-  }, [activePrebakedId, model]);
+    const slug = model.displayName.trim().replace(/\.(step|stp|s3dz)$/i, '');
+    return { id: slug || 'model', name: model.displayName, isPublished: false };
+  }, [activePrebakedId, model, prebaked]);
+
+  const share = useCallback(() => {
+    if (!activeShareTarget) return;
+    setShareTargetModal(activeShareTarget);
+  }, [activeShareTarget]);
 
   // ----- Keyboard shortcuts -----
   useEffect(() => {
@@ -730,13 +739,15 @@ export default function App() {
           canShare={authUser.canShare}
           recents={recents}
           prebaked={visiblePrebaked}
+          allPrebaked={prebaked}
           publicModelIds={publicModelIds}
           onPickFile={pickFile}
           onOpenSample={openSample}
           onOpenRecent={openRecent}
           onDeleteRecent={deleteRecent}
           onOpenPrebaked={(e) => void openPrebaked(e)}
-          onTogglePublicShare={togglePrebakedPublicShare}
+          onTogglePublicShare={toggleShareById}
+          onOpenShareModal={(target) => setShareTargetModal(target)}
         />
       )}
 
@@ -746,7 +757,7 @@ export default function App() {
         recents={recents}
         prebaked={visiblePrebaked}
         inspectorOpen={inspectorOpen}
-        canShare={Boolean(activePrebakedId) && Boolean(authUser?.canShare)}
+        canShare={Boolean(activeShareTarget) && (authUser ? authUser.canShare : true)}
         copied={copied}
         onPickFile={pickFile}
         onOpenRecent={openRecent}
@@ -794,6 +805,18 @@ export default function App() {
             <X size={15} />
           </button>
         </div>
+      )}
+
+      {shareTargetModal && (
+        <ShareModal
+          modelId={shareTargetModal.id}
+          modelName={shareTargetModal.name}
+          isPublic={publicModelIds.has(shareTargetModal.id) || (!authUser && guestAllowed)}
+          isPublishedOnServer={shareTargetModal.isPublished}
+          canTogglePublic={Boolean(authUser?.canShare)}
+          onTogglePublic={() => toggleShareById(shareTargetModal.id, shareTargetModal.name)}
+          onClose={() => setShareTargetModal(null)}
+        />
       )}
 
       {adminOpen && authUser?.role === 'admin' && (

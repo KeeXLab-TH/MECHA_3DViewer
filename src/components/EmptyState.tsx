@@ -14,6 +14,7 @@ import {
   Lock,
   Monitor,
   MoreVertical,
+  QrCode,
   Rows3,
   Sparkles,
   Square,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { RecentEntry } from '../utils/modelCache';
 import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
+import { normalizeModelName } from '../utils/modelCache';
 import { fmtBytes, fmtCompact, timeAgo } from '../utils/format';
 
 export type BrowserViewMode =
@@ -59,13 +61,15 @@ interface EmptyStateProps {
   canShare: boolean;
   recents: RecentEntry[];
   prebaked: PrebakedModelEntry[];
+  allPrebaked: PrebakedModelEntry[];
   publicModelIds: Set<string>;
   onPickFile: () => void;
   onOpenSample: () => void;
   onOpenRecent: (e: RecentEntry) => void;
   onDeleteRecent: (e: RecentEntry) => void;
   onOpenPrebaked: (e: PrebakedModelEntry) => void;
-  onTogglePublicShare: (e: PrebakedModelEntry) => Promise<void>;
+  onTogglePublicShare: (id: string, name: string) => Promise<void>;
+  onOpenShareModal: (target: { id: string; name: string; isPublished: boolean }) => void;
 }
 
 export const EmptyState: React.FC<EmptyStateProps> = ({
@@ -74,6 +78,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   canShare,
   recents,
   prebaked,
+  allPrebaked,
   publicModelIds,
   onPickFile,
   onOpenSample,
@@ -81,6 +86,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   onDeleteRecent,
   onOpenPrebaked,
   onTogglePublicShare,
+  onOpenShareModal,
 }) => {
   const [viewMode, setViewMode] = useState<BrowserViewMode>(() => {
     try {
@@ -151,13 +157,25 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
     }
   };
 
-  const handleToggleShare = async (entry: PrebakedModelEntry) => {
-    setSharingId(entry.id);
+  const handleToggleShare = async (id: string, name: string) => {
+    setSharingId(id);
     try {
-      await onTogglePublicShare(entry);
+      await onTogglePublicShare(id, name);
     } finally {
       setSharingId(null);
     }
+  };
+
+  const resolveRecentShareTarget = (entry: RecentEntry) => {
+    const norm = normalizeModelName(entry.name);
+    const matched = allPrebaked.find(
+      (p) => normalizeModelName(p.id) === norm || normalizeModelName(p.name) === norm
+    );
+    if (matched) {
+      return { id: matched.id, name: matched.name, isPublished: true };
+    }
+    const slug = entry.name.trim().replace(/\.(step|stp|s3dz)$/i, '');
+    return { id: slug || entry.key, name: entry.name, isPublished: false };
   };
 
   const currentViewOption = VIEW_OPTIONS.find((v) => v.id === viewMode) ?? VIEW_OPTIONS[6];
@@ -241,6 +259,9 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                   {recents.map((r) => {
                     const dotsKey = `recent:${r.key}`;
                     const menuOpen = openDotsKey === dotsKey;
+                    const shareTarget = resolveRecentShareTarget(r);
+                    const isPub = publicModelIds.has(shareTarget.id);
+                    const isSharing = sharingId === shareTarget.id;
                     return (
                       <div key={r.key} className={`browser-card glass mode-${viewMode}`}>
                         <button className="browser-main" onClick={() => onOpenRecent(r)}>
@@ -250,6 +271,11 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                           <span className="browser-text">
                             <span className="browser-name" title={r.name}>
                               {r.name}
+                              {isPub && (
+                                <span className="pub-pill" title="เปิดแชร์สาธารณะอยู่">
+                                  <Globe size={11} /> สาธารณะ
+                                </span>
+                              )}
                             </span>
                             <span className="browser-sub">
                               {fmtBytes(r.size)} · {fmtCompact(r.triangleCount)} สามเหลี่ยม · {timeAgo(r.savedAt)}
@@ -289,6 +315,43 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                                 <Zap size={14} />
                                 <span>เปิดดูโมเดล</span>
                               </button>
+                              {canShare && (
+                                <>
+                                  <button
+                                    className="dots-item"
+                                    disabled={isSharing}
+                                    onClick={() => void handleToggleShare(shareTarget.id, shareTarget.name)}
+                                  >
+                                    {isPub ? <Lock size={14} /> : <Globe size={14} />}
+                                    <span>
+                                      {isSharing
+                                        ? 'กำลังบันทึก...'
+                                        : isPub
+                                          ? 'ปิดแชร์สาธารณะ'
+                                          : 'เปิดแชร์สาธารณะ'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    className="dots-item"
+                                    onClick={() => {
+                                      setOpenDotsKey(null);
+                                      onOpenShareModal(shareTarget);
+                                    }}
+                                  >
+                                    <QrCode size={14} />
+                                    <span>แชร์ลิงก์ & QR Code</span>
+                                  </button>
+                                  <button
+                                    className="dots-item"
+                                    onClick={() => void handleCopyLink(shareTarget.id)}
+                                  >
+                                    {copiedId === shareTarget.id ? <Check size={14} /> : <Copy size={14} />}
+                                    <span>
+                                      {copiedId === shareTarget.id ? 'คัดลอกลิงก์แล้ว' : 'คัดลอกลิงก์'}
+                                    </span>
+                                  </button>
+                                </>
+                              )}
                               <button
                                 className="dots-item danger"
                                 onClick={() => {
@@ -387,7 +450,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                                   <button
                                     className="dots-item"
                                     disabled={isSharing}
-                                    onClick={() => void handleToggleShare(p)}
+                                    onClick={() => void handleToggleShare(p.id, p.name)}
                                   >
                                     {isPub ? <Lock size={14} /> : <Globe size={14} />}
                                     <span>
@@ -398,19 +461,25 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                                           : 'เปิดแชร์สาธารณะ'}
                                     </span>
                                   </button>
-                                  {isPub && (
-                                    <button
-                                      className="dots-item"
-                                      onClick={() => void handleCopyLink(p.id)}
-                                    >
-                                      {copiedId === p.id ? <Check size={14} /> : <Copy size={14} />}
-                                      <span>
-                                        {copiedId === p.id
-                                          ? 'คัดลอกลิงก์แล้ว'
-                                          : `คัดลอกลิงก์ (?model=${p.id})`}
-                                      </span>
-                                    </button>
-                                  )}
+                                  <button
+                                    className="dots-item"
+                                    onClick={() => {
+                                      setOpenDotsKey(null);
+                                      onOpenShareModal({ id: p.id, name: p.name, isPublished: true });
+                                    }}
+                                  >
+                                    <QrCode size={14} />
+                                    <span>แชร์ลิงก์ & QR Code</span>
+                                  </button>
+                                  <button
+                                    className="dots-item"
+                                    onClick={() => void handleCopyLink(p.id)}
+                                  >
+                                    {copiedId === p.id ? <Check size={14} /> : <Copy size={14} />}
+                                    <span>
+                                      {copiedId === p.id ? 'คัดลอกลิงก์แล้ว' : 'คัดลอกลิงก์'}
+                                    </span>
+                                  </button>
                                 </>
                               )}
                             </div>
