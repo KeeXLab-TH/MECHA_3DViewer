@@ -16,6 +16,12 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
+    function canUserImport() {
+      return isApprovedUser()
+        && (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('canImport', true) == true);
+    }
+
     function canUserShare() {
       return isApprovedUser()
         && (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
@@ -58,6 +64,14 @@ service cloud.firestore {
       allow get: if true;
       allow list: if isSignedIn();
       allow create, update, delete: if canUserShare();
+    }
+
+    // Cloud-published 3D models uploaded directly from the web app
+    match /published_models/{modelId} {
+      allow get: if true;
+      allow list: if isSignedIn();
+      allow create, update: if canUserImport();
+      allow delete: if isApprovedAdmin();
     }
   }
 }

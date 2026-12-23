@@ -23,7 +23,16 @@ import {
   type Firestore,
   type Timestamp,
 } from 'firebase/firestore';
+import {
+  getDownloadURL,
+  getStorage,
+  ref as storageRef,
+  uploadBytesResumable,
+  type FirebaseStorage,
+} from 'firebase/storage';
 import type { AuthUser, UserRole, UserStatus } from '../types/auth';
+import type { ParsedStepModel } from '../types/step';
+import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || 'AIzaSyBIlF9q5Sk-SLL-xnuTkqCqznvjNHlq30g',
@@ -47,6 +56,7 @@ export const isFirebaseConfigured = Boolean(
 let app: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
+let storageInstance: FirebaseStorage | null = null;
 let registrationInProgress = false;
 
 if (isFirebaseConfigured) {
@@ -55,6 +65,7 @@ if (isFirebaseConfigured) {
   dbInstance = initializeFirestore(app, {
     experimentalAutoDetectLongPolling: true,
   });
+  storageInstance = getStorage(app);
 }
 
 function withTimeout<T>(promise: Promise<T>, ms = 12000, msg?: string): Promise<T> {
@@ -137,6 +148,10 @@ function mapFirebaseError(err: unknown): string {
       return 'ไม่มีสิทธิ์เข้าถึงข้อมูล (กรุณา Publish กฎใน Firestore Database -> Rules)';
     case 'unavailable':
       return 'ไม่สามารถติดต่อ Firestore Database ได้ (ตรวจสอบว่าสร้าง Firestore Database ใน Firebase Console แล้ว)';
+    case 'storage/unauthorized':
+      return 'ไม่มีสิทธิ์อัปโหลดไฟล์ไปยัง Firebase Storage (กรุณา Publish กฎใน Storage -> Rules)';
+    case 'storage/canceled':
+      return 'ยกเลิกการอัปโหลดไฟล์';
     default:
       return err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ Firebase';
   }
@@ -468,6 +483,131 @@ export async function setModelPublicShare(
         updatedAt: serverTimestamp(),
       })
     );
+  } catch (err) {
+    throw new Error(mapFirebaseError(err));
+  }
+}
+
+
+export function makeModelSlug(fileName: string): string {
+  return (
+    fileName
+      .trim()
+      .replace(/\.(step|stp|s3dz)$/i, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'model'
+  );
+}
+
+function mapPublishedDoc(id: string, data: Record<string, unknown>): PrebakedModelEntry | null {
+  const url = typeof data.url === 'string' ? data.url : '';
+  const name = typeof data.name === 'string' ? data.name : id;
+  if (!url) return null;
+  return {
+    id,
+    name,
+    url,
+    version: typeof data.version === 'string' ? data.version : undefined,
+    updatedAt: data.updatedAt ? formatTs(data.updatedAt) : undefined,
+    bakedSizeBytes: Number(data.bakedSizeBytes ?? 0),
+    sourceSizeBytes: Number(data.sourceSizeBytes ?? 0),
+    triangleCount: Number(data.triangleCount ?? 0),
+    vertexCount: Number(data.vertexCount ?? 0),
+    instancesCount: Number(data.instancesCount ?? 1),
+    hasColors: Boolean(data.hasColors),
+  };
+}
+
+export async function getPublishedCloudModel(modelId: string): Promise<PrebakedModelEntry | null> {
+  if (!dbInstance || !modelId) return null;
+  try {
+    const snap = await withTimeout(getDoc(doc(dbInstance, 'published_models', modelId)), 8000);
+    if (!snap.exists()) return null;
+    return mapPublishedDoc(snap.id, snap.data());
+  } catch {
+    return null;
+  }
+}
+
+export async function listPublishedCloudModels(): Promise<PrebakedModelEntry[]> {
+  if (!dbInstance) return [];
+  try {
+    const snap = await withTimeout(getDocs(collection(dbInstance, 'published_models')), 8000);
+    const out: PrebakedModelEntry[] = [];
+    for (const d of snap.docs) {
+      const mapped = mapPublishedDoc(d.id, d.data());
+      if (mapped) out.push(mapped);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function publishCloudModel(
+  model: ParsedStepModel,
+  compressedBytes: Uint8Array,
+  uploadedByUid: string,
+  onProgress?: (pct: number) => void
+): Promise<PrebakedModelEntry> {
+  const { db } = requireFirebase();
+  if (!storageInstance) {
+    throw new Error('Firebase Storage ยังไม่พร้อมใช้งาน');
+  }
+  const modelId = makeModelSlug(model.displayName);
+  const sRef = storageRef(storageInstance, `models/${modelId}.s3dz`);
+
+  try {
+    const downloadUrl = await new Promise<string>((resolve, reject) => {
+      const task = uploadBytesResumable(sRef, compressedBytes, {
+        contentType: 'application/octet-stream',
+        cacheControl: 'public, max-age=0, must-revalidate',
+      });
+      task.on(
+        'state_changed',
+        (snap) => {
+          if (snap.totalBytes > 0 && onProgress) {
+            onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+          }
+        },
+        (err) => reject(err),
+        () => {
+          getDownloadURL(task.snapshot.ref).then(resolve, reject);
+        }
+      );
+    });
+
+    const version = `${compressedBytes.byteLength}-${Date.now()}`;
+    const updatedIso = new Date().toISOString();
+    await withTimeout(
+      setDoc(doc(db, 'published_models', modelId), {
+        name: model.displayName,
+        url: downloadUrl,
+        version,
+        bakedSizeBytes: compressedBytes.byteLength,
+        sourceSizeBytes: model.fileSizeBytes,
+        triangleCount: model.metadata.triangleCount,
+        vertexCount: model.metadata.vertexCount,
+        instancesCount: model.metadata.instancesCount,
+        hasColors: model.metadata.hasColors,
+        updatedBy: uploadedByUid,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    return {
+      id: modelId,
+      name: model.displayName,
+      url: downloadUrl,
+      version,
+      updatedAt: updatedIso,
+      bakedSizeBytes: compressedBytes.byteLength,
+      sourceSizeBytes: model.fileSizeBytes,
+      triangleCount: model.metadata.triangleCount,
+      vertexCount: model.metadata.vertexCount,
+      instancesCount: model.metadata.instancesCount,
+      hasColors: model.metadata.hasColors,
+    };
   } catch (err) {
     throw new Error(mapFirebaseError(err));
   }

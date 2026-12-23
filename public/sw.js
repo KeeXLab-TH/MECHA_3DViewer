@@ -1,4 +1,4 @@
-const CACHE_NAME = 'initial-3d-viewer-pwa-v1';
+const CACHE_NAME = 'initial-3d-viewer-pwa-v2';
 const APP_SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -39,8 +39,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Hashed Vite assets & pre-baked .s3dz models: Cache-first for instant app speed
-  if (url.pathname.startsWith('/assets/') || url.pathname.endsWith('.s3dz')) {
+  // Hashed Vite assets: Cache-first (filename already contains content hash)
+  if (url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
@@ -54,6 +54,48 @@ self.addEventListener('fetch', (event) => {
           })
       )
     );
+    return;
+  }
+
+  // Pre-baked .s3dz models:
+  // - If requested with ?v=... (from manifest version), cache by full URL and purge older ?v= of the same model.
+  // - If requested without ?v=, always use Network-first so overwritten models update immediately.
+  if (url.pathname.endsWith('.s3dz')) {
+    if (url.searchParams.has('v')) {
+      event.respondWith(
+        caches.open(CACHE_NAME).then(async (cache) => {
+          const cached = await cache.match(request);
+          if (cached) return cached;
+
+          const resp = await fetch(request);
+          if (resp && resp.status === 200) {
+            const keys = await cache.keys();
+            await Promise.all(
+              keys
+                .filter((k) => {
+                  const ku = new URL(k.url);
+                  return ku.pathname === url.pathname && k.url !== request.url;
+                })
+                .map((k) => cache.delete(k))
+            );
+            await cache.put(request, resp.clone()).catch(() => {});
+          }
+          return resp;
+        })
+      );
+    } else {
+      event.respondWith(
+        fetch(request)
+          .then((resp) => {
+            if (resp && resp.status === 200) {
+              const clone = resp.clone();
+              caches.open(CACHE_NAME).then((c) => c.put(request, clone)).catch(() => {});
+            }
+            return resp;
+          })
+          .catch(() => caches.match(request))
+      );
+    }
     return;
   }
 

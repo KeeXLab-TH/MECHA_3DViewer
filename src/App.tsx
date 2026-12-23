@@ -12,14 +12,19 @@ import { AdminModal } from './components/AdminModal';
 import { ShareModal } from './components/ShareModal';
 import {
   getPublicModelShareInfo,
+  getPublishedCloudModel,
   listPublicModelMap,
+  listPublishedCloudModels,
   logoutFirebase,
+  makeModelSlug,
+  publishCloudModel,
   setModelPublicShare,
   subscribeAuthProfile,
 } from './lib/firebase';
 import { SAMPLE_STEPS } from './samples/sampleSteps';
 import {
   decodePrebakedStepMesh,
+  encodePrebakedStepMesh,
   type PrebakedManifest,
   type PrebakedModelEntry,
 } from './utils/stepMeshFormat';
@@ -84,6 +89,21 @@ function setModelUrlParam(name: string): void {
   window.history.replaceState({}, '', url.toString());
 }
 
+function mergePrebakedAndCloud(
+  staticModels: PrebakedModelEntry[],
+  staticGeneratedAt: string | undefined,
+  cloudModels: PrebakedModelEntry[]
+): PrebakedModelEntry[] {
+  const map = new Map<string, PrebakedModelEntry>();
+  for (const m of staticModels) {
+    map.set(m.id, { ...m, updatedAt: m.updatedAt ?? staticGeneratedAt });
+  }
+  for (const c of cloudModels) {
+    map.set(c.id, c);
+  }
+  return Array.from(map.values());
+}
+
 function clearModelUrlParam(): void {
   const url = new URL(window.location.href);
   if (url.searchParams.has('model')) {
@@ -108,6 +128,7 @@ export default function App() {
   );
   const [loading, setLoading] = useState<LoadingState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [cloudSyncMsg, setCloudSyncMsg] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [recents, setRecents] = useState<RecentEntry[]>([]);
   const [prebaked, setPrebaked] = useState<PrebakedModelEntry[]>([]);
@@ -130,9 +151,43 @@ export default function App() {
   const lastFileRef = useRef<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
+  const authUserRef = useRef<AuthUser | null>(null);
+  authUserRef.current = authUser;
 
   const refreshRecents = useCallback(async () => {
     setRecents(await listRecent());
+  }, []);
+
+  const syncModelToCloud = useCallback(async (parsed: ParsedStepModel) => {
+    const curUser = authUserRef.current;
+    if (!curUser || !curUser.canImport) return;
+
+    const slug = makeModelSlug(parsed.displayName);
+    setCloudSyncMsg(`กำลังบันทึก ${slug} ลงระบบคลาวด์...`);
+    try {
+      const encoded = await encodePrebakedStepMesh(parsed);
+      const published = await publishCloudModel(parsed, encoded, curUser.id, (pct) => {
+        setCloudSyncMsg(`กำลังบันทึก ${slug} ลงระบบคลาวด์ ${pct}%`);
+      });
+      setPrebaked((prev) => {
+        const next = prev.filter((m) => m.id !== published.id);
+        return [published, ...next];
+      });
+      setActivePrebakedId(published.id);
+      setCloudSyncMsg(
+        `บันทึก ${published.name} ลงระบบแล้ว — เปิดดูได้จากทุกเครื่องและทุกๆ ลิงก์`
+      );
+      window.setTimeout(() => {
+        setCloudSyncMsg((prev) =>
+          prev?.startsWith(`บันทึก ${published.name}`) ? null : prev
+        );
+      }, 4500);
+    } catch (err) {
+      setCloudSyncMsg(null);
+      setError(
+        `บันทึกขึ้นคลาวด์ไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }, []);
 
   // ----- Rust WebAssembly worker -----
@@ -165,6 +220,7 @@ export default function App() {
         if (p?.key) {
           setModelUrlParam(parsed.displayName);
           void putCached(p.key, parsed).then(refreshRecents);
+          void syncModelToCloud(parsed);
         } else {
           clearModelUrlParam();
         }
@@ -183,7 +239,7 @@ export default function App() {
       worker.terminate();
       workerRef.current = null;
     };
-  }, [refreshRecents]);
+  }, [refreshRecents, syncModelToCloud]);
 
   // ----- Open helpers -----
   const parseWithWorker = useCallback(
@@ -234,6 +290,7 @@ export default function App() {
           lastFileRef.current = null;
           setModelUrlParam(file.name);
           void putCached(key, parsed).then(refreshRecents);
+          void syncModelToCloud(parsed);
         } catch (e) {
           setError(`เปิดไฟล์ไม่ได้: ${String(e)}`);
         }
@@ -244,7 +301,7 @@ export default function App() {
       lastFileRef.current = file;
       parseWithWorker(file, { key, displayName: file.name, fileSizeBytes: file.size }, tolerance);
     },
-    [authUser, parseWithWorker, refreshRecents, settings.tolerance]
+    [authUser, parseWithWorker, refreshRecents, settings.tolerance, syncModelToCloud]
   );
 
   const openRecent = useCallback(
@@ -302,7 +359,13 @@ export default function App() {
       setLoading({ title: entry.name, stage: 'กำลังดาวน์โหลดโมเดล...', startedAt: Date.now() });
 
       try {
-        const resp = await fetch(entry.url);
+        const versionTag =
+          entry.version ||
+          `${entry.bakedSizeBytes}-${entry.sourceSizeBytes}-${entry.triangleCount}`;
+        const fetchUrl = entry.url.includes('?')
+          ? `${entry.url}&v=${encodeURIComponent(versionTag)}`
+          : `${entry.url}?v=${encodeURIComponent(versionTag)}`;
+        const resp = await fetch(fetchUrl, { cache: 'no-cache' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const total = Number(resp.headers.get('content-length') || entry.bakedSizeBytes || 0);
         let buffer: ArrayBuffer;
@@ -402,9 +465,18 @@ export default function App() {
       // Unauthenticated visitor with ?model=... -> allow ONLY if that model is marked public in Firestore
       (async () => {
         try {
-          const resp = await fetch('/models/manifest.json', { cache: 'no-cache' });
-          const manifest = resp.ok ? ((await resp.json()) as PrebakedManifest) : null;
-          const models = Array.isArray(manifest?.models) ? manifest.models : [];
+          const wantedSlug = makeModelSlug(wantedParam);
+          const [resp, directCloud] = await Promise.all([
+            fetch('/models/manifest.json', { cache: 'no-cache' }).catch(() => null),
+            getPublishedCloudModel(wantedSlug),
+          ]);
+          const manifest = resp && resp.ok ? ((await resp.json()) as PrebakedManifest) : null;
+          const staticModels = Array.isArray(manifest?.models) ? manifest.models : [];
+          const models = mergePrebakedAndCloud(
+            staticModels,
+            manifest?.generatedAt,
+            directCloud ? [directCloud] : []
+          );
           const wantedNorm = normalizeModelName(wantedParam);
           const match = models.find(
             (m) =>
@@ -450,30 +522,65 @@ export default function App() {
         fullName: `${authUser.firstName} ${authUser.lastName}`.trim() || authUser.username,
         isAdmin: authUser.role === 'admin',
       };
-      const [initialRecents, manifest, pubMap] = await Promise.all([
+      const [initialRecents, manifest, pubMap, cloudModels] = await Promise.all([
         listRecent(),
         fetch('/models/manifest.json', { cache: 'no-cache' })
           .then((r) => (r.ok ? (r.json() as Promise<PrebakedManifest>) : null))
           .catch(() => null),
         listPublicModelMap(currentUserSummary),
+        listPublishedCloudModels(),
       ]);
 
       if (cancelled) return;
-      setRecents(initialRecents);
       setPublicModelMap(pubMap);
-      const models = Array.isArray(manifest?.models) ? manifest.models : [];
+      const staticModels = Array.isArray(manifest?.models) ? manifest.models : [];
+      const models = mergePrebakedAndCloud(staticModels, manifest?.generatedAt, cloudModels);
       setPrebaked(models);
+
+      // Purge any local IndexedDB copy that is older than the cloud/server version
+      const cloudByNorm = new Map<string, number>();
+      for (const m of models) {
+        const ms = m.updatedAt ? Date.parse(m.updatedAt) : 0;
+        if (Number.isFinite(ms) && ms > 0) {
+          cloudByNorm.set(normalizeModelName(m.name), ms);
+          cloudByNorm.set(normalizeModelName(m.id), ms);
+        }
+      }
+      const freshRecents: RecentEntry[] = [];
+      for (const r of initialRecents) {
+        const cloudMs = cloudByNorm.get(normalizeModelName(r.name)) ?? 0;
+        if (cloudMs > r.savedAt) {
+          void deleteCached(r.key);
+        } else {
+          freshRecents.push(r);
+        }
+      }
+      setRecents(freshRecents);
 
       // No ?model= in URL -> show normal home screen (EmptyState)
       if (!wantedParam) return;
 
       const wantedNorm = normalizeModelName(wantedParam);
 
-      // 1. Check imported recents first (so a newer local import with the same name wins)
-      const matchingRecent = initialRecents.find(
+      const matchingPrebaked = models.find(
+        (m) => normalizeModelName(m.id) === wantedNorm || normalizeModelName(m.name) === wantedNorm
+      );
+      const publishedUpdatedMs = matchingPrebaked?.updatedAt
+        ? Date.parse(matchingPrebaked.updatedAt)
+        : manifest?.generatedAt
+          ? Date.parse(manifest.generatedAt)
+          : 0;
+
+      // 1. Check imported recents first — unless the server/cloud published model was updated more recently
+      const matchingRecent = freshRecents.find(
         (r) => normalizeModelName(r.name) === wantedNorm || r.key === wantedNorm
       );
-      if (matchingRecent) {
+      const serverIsNewer =
+        Boolean(matchingPrebaked) &&
+        Number.isFinite(publishedUpdatedMs) &&
+        publishedUpdatedMs > (matchingRecent?.savedAt ?? 0);
+
+      if (matchingRecent && !serverIsNewer) {
         const cached = await getCached(matchingRecent.key);
         if (cancelled) return;
         if (cached) {
@@ -485,9 +592,6 @@ export default function App() {
       }
 
       // 2. Check published pre-baked models by id or file name (case-insensitive)
-      const matchingPrebaked = models.find(
-        (m) => normalizeModelName(m.id) === wantedNorm || normalizeModelName(m.name) === wantedNorm
-      );
       if (matchingPrebaked) {
         void openPrebaked(matchingPrebaked, { remember: false, syncUrl: true });
         return;
@@ -822,6 +926,19 @@ export default function App() {
           <AlertCircle size={18} />
           <span>{error}</span>
           <button className="btn icon ghost sm" onClick={() => setError(null)} aria-label="ปิด">
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {cloudSyncMsg && !loading && !error && (
+        <div className="toast toast-info glass" role="status">
+          <span>{cloudSyncMsg}</span>
+          <button
+            className="btn icon ghost sm"
+            onClick={() => setCloudSyncMsg(null)}
+            aria-label="ปิด"
+          >
             <X size={15} />
           </button>
         </div>

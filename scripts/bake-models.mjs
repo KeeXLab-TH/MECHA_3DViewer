@@ -196,6 +196,7 @@ async function main() {
         id: slug,
         name: fileName,
         url: `/models/${encodeURIComponent(outFile)}`,
+        version: `${compressed.length}-${stat.size}-${Math.round(stat.mtimeMs)}`,
         bakedSizeBytes: compressed.length,
         sourceSizeBytes: stat.size,
         triangleCount: metadata.triangleCount,

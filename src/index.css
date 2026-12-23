@@ -2207,6 +2207,10 @@ button {
   flex: 1;
   font-size: 13.5px;
 }
+.toast-info {
+  border-color: rgba(27, 143, 245, 0.38);
+  color: var(--navy);
+}
 
 /* ---------- Drop overlay ---------- */
 .drop-overlay {

@@ -4,6 +4,8 @@ export interface PrebakedModelEntry {
   id: string;
   name: string;
   url: string;
+  version?: string;
+  updatedAt?: string;
   bakedSizeBytes: number;
   sourceSizeBytes: number;
   triangleCount: number;
@@ -139,4 +141,98 @@ export async function decodePrebakedStepMesh(
     indices,
     metadata,
   };
+}
+
+export async function encodePrebakedStepMesh(model: ParsedStepModel): Promise<Uint8Array> {
+  const { positions, normals, colors, indices, metadata } = model;
+  const vertexCount = Math.floor(positions.length / 3);
+  const indexCount = indices.length;
+  const hasColors = Boolean(metadata.hasColors) && colors.length === positions.length;
+  const useUint16Indices = vertexCount <= 65535;
+  const flags = (hasColors ? 1 : 0) | (useUint16Indices ? 2 : 0);
+
+  const [minX, minY, minZ] = metadata.bboxMin;
+  const [maxX, maxY, maxZ] = metadata.bboxMax;
+  const spanX = Math.max(maxX - minX, 1e-6);
+  const spanY = Math.max(maxY - minY, 1e-6);
+  const spanZ = Math.max(maxZ - minZ, 1e-6);
+
+  const metaBytes = new TextEncoder().encode(JSON.stringify(metadata));
+  const metaPadded = align4(metaBytes.length);
+  const posBytes = align4(vertexCount * 3 * 2);
+  const norBytes = align4(vertexCount * 3);
+  const colBytes = hasColors ? align4(vertexCount * 3) : 0;
+  const idxBytes = indexCount * (useUint16Indices ? 2 : 4);
+
+  const headerSize = 48;
+  const totalSize = headerSize + metaPadded + posBytes + norBytes + colBytes + idxBytes;
+  const raw = new ArrayBuffer(totalSize);
+  const u8 = new Uint8Array(raw);
+  const view = new DataView(raw);
+
+  // Magic "SM3D"
+  u8[0] = 0x53;
+  u8[1] = 0x4d;
+  u8[2] = 0x33;
+  u8[3] = 0x44;
+  view.setUint32(4, 1, true);
+  view.setUint32(8, metaBytes.length, true);
+  view.setUint32(12, vertexCount, true);
+  view.setUint32(16, indexCount, true);
+  view.setUint32(20, flags, true);
+  view.setFloat32(24, minX, true);
+  view.setFloat32(28, minY, true);
+  view.setFloat32(32, minZ, true);
+  view.setFloat32(36, maxX, true);
+  view.setFloat32(40, maxY, true);
+  view.setFloat32(44, maxZ, true);
+
+  let offset = headerSize;
+  u8.set(metaBytes, offset);
+  offset += metaPadded;
+
+  const posOut = new Uint16Array(raw, offset, vertexCount * 3);
+  for (let i = 0; i < vertexCount; i++) {
+    const k = i * 3;
+    posOut[k] = Math.max(0, Math.min(65535, Math.round(((positions[k] - minX) / spanX) * 65535)));
+    posOut[k + 1] = Math.max(
+      0,
+      Math.min(65535, Math.round(((positions[k + 1] - minY) / spanY) * 65535))
+    );
+    posOut[k + 2] = Math.max(
+      0,
+      Math.min(65535, Math.round(((positions[k + 2] - minZ) / spanZ) * 65535))
+    );
+  }
+  offset += posBytes;
+
+  const norOut = new Int8Array(raw, offset, vertexCount * 3);
+  for (let i = 0; i < vertexCount * 3; i++) {
+    norOut[i] = Math.max(-127, Math.min(127, Math.round(normals[i] * 127)));
+  }
+  offset += norBytes;
+
+  if (hasColors) {
+    const colOut = new Uint8Array(raw, offset, vertexCount * 3);
+    for (let i = 0; i < vertexCount * 3; i++) {
+      colOut[i] = Math.max(0, Math.min(255, Math.round(colors[i] * 255)));
+    }
+    offset += colBytes;
+  }
+
+  if (useUint16Indices) {
+    const idxOut = new Uint16Array(raw, offset, indexCount);
+    for (let i = 0; i < indexCount; i++) idxOut[i] = indices[i];
+  } else {
+    const idxOut = new Uint32Array(raw, offset, indexCount);
+    idxOut.set(indices);
+  }
+
+  if (typeof CompressionStream === 'undefined') {
+    return u8;
+  }
+  const cs = new CompressionStream('gzip');
+  const compressedStream = new Blob([u8]).stream().pipeThrough(cs);
+  const compressedBuf = await new Response(compressedStream).arrayBuffer();
+  return new Uint8Array(compressedBuf);
 }
