@@ -12,6 +12,7 @@ import { AdminModal } from './components/AdminModal';
 import { ShareModal } from './components/ShareModal';
 import {
   downloadCloudModelBytes,
+  downloadDriveModelBytes,
   getPublicModelShareInfo,
   getPublishedCloudModel,
   listPublicModelMap,
@@ -362,7 +363,18 @@ export default function App() {
       try {
         let buffer: ArrayBuffer;
 
-        if (entry.url.startsWith('firestore://')) {
+        if (entry.url.startsWith('drive://')) {
+          const parsedUrl = new URL(entry.url.replace('drive://', 'https://drive.local/'));
+          const fileId = parsedUrl.hostname;
+          const totalSize = Number(parsedUrl.searchParams.get('size') || entry.bakedSizeBytes || '0');
+          buffer = await downloadDriveModelBytes(fileId, totalSize, (pct) => {
+            if (reqId === requestIdRef.current) {
+              setLoading((prev) =>
+                prev ? { ...prev, stage: `กำลังดาวน์โหลดโมเดล ${pct}%` } : prev
+              );
+            }
+          });
+        } else if (entry.url.startsWith('firestore://')) {
           const parsedUrl = new URL(entry.url.replace('firestore://', 'https://cloud.local/'));
           const chunkCount = Math.max(1, Number(parsedUrl.searchParams.get('chunks') || '1'));
           buffer = await downloadCloudModelBytes(entry.id, chunkCount, (pct) => {

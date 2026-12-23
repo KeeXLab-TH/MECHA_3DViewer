@@ -595,6 +595,138 @@ export async function downloadCloudModelBytes(
   return merged.buffer;
 }
 
+const DRIVE_CHUNK_BYTES = 10 * 256 * 1024; // 2.5 MiB (exact multiple of 256 KiB for Drive resumable upload, < 4.5 MB Vercel limit)
+
+let driveStatusPromise: Promise<boolean> | null = null;
+
+export async function checkDriveAvailable(): Promise<boolean> {
+  if (!driveStatusPromise) {
+    driveStatusPromise = fetch('/api/drive/status', { cache: 'no-store' })
+      .then(async (r) => {
+        if (!r.ok) return false;
+        const data = (await r.json()) as { configured?: boolean };
+        return Boolean(data.configured);
+      })
+      .catch(() => false);
+  }
+  return driveStatusPromise;
+}
+
+export async function downloadDriveModelBytes(
+  fileId: string,
+  totalSizeBytes: number,
+  onProgress?: (pct: number) => void
+): Promise<ArrayBuffer> {
+  if (totalSizeBytes <= 0) {
+    const resp = await fetch(
+      `/api/drive/download?fileId=${encodeURIComponent(fileId)}&start=0&end=${DRIVE_CHUNK_BYTES - 1}`,
+      { cache: 'no-store' }
+    );
+    if (!resp.ok) throw new Error(`ดาวน์โหลดจาก Google Drive ไม่สำเร็จ (HTTP ${resp.status})`);
+    return resp.arrayBuffer();
+  }
+
+  const chunkCount = Math.max(1, Math.ceil(totalSizeBytes / DRIVE_CHUNK_BYTES));
+  const chunks: Uint8Array[] = new Array(chunkCount);
+  let completed = 0;
+  let receivedTotal = 0;
+  const BATCH = 3;
+
+  for (let startIdx = 0; startIdx < chunkCount; startIdx += BATCH) {
+    const endIdx = Math.min(chunkCount, startIdx + BATCH);
+    await Promise.all(
+      Array.from({ length: endIdx - startIdx }, async (_, offset) => {
+        const idx = startIdx + offset;
+        const byteStart = idx * DRIVE_CHUNK_BYTES;
+        const byteEnd = Math.min(totalSizeBytes - 1, byteStart + DRIVE_CHUNK_BYTES - 1);
+        const resp = await fetch(
+          `/api/drive/download?fileId=${encodeURIComponent(fileId)}&start=${byteStart}&end=${byteEnd}`,
+          { cache: 'no-store' }
+        );
+        if (!resp.ok) {
+          throw new Error(`ดาวน์โหลดจาก Google Drive ไม่สำเร็จ (HTTP ${resp.status})`);
+        }
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        chunks[idx] = buf;
+        receivedTotal += buf.byteLength;
+        completed += 1;
+        if (onProgress) {
+          onProgress(Math.min(99, Math.round((completed / chunkCount) * 100)));
+        }
+      })
+    );
+  }
+
+  const merged = new Uint8Array(receivedTotal);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.byteLength;
+  }
+  return merged.buffer;
+}
+
+async function uploadBytesToDrive(
+  fileName: string,
+  compressedBytes: Uint8Array,
+  onProgress?: (pct: number) => void
+): Promise<string> {
+  const idToken = await authInstance?.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error('กรุณาเข้าสู่ระบบก่อนอัปโหลดไฟล์');
+  }
+
+  const initResp = await fetch('/api/drive/upload?action=init', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ fileName, totalSize: compressedBytes.byteLength }),
+  });
+  const initJson = (await initResp.json()) as { uploadUrl?: string; error?: string };
+  if (!initResp.ok || !initJson.uploadUrl) {
+    throw new Error(initJson.error || 'เริ่มอัปโหลดไปยัง Google Drive ไม่สำเร็จ');
+  }
+
+  const total = compressedBytes.byteLength;
+  let offset = 0;
+  let fileId = '';
+
+  while (offset < total) {
+    const nextEnd = Math.min(total, offset + DRIVE_CHUNK_BYTES);
+    const slice = compressedBytes.subarray(offset, nextEnd);
+    const contentRange = `bytes ${offset}-${nextEnd - 1}/${total}`;
+
+    const putResp = await fetch('/api/drive/upload?action=chunk', {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'x-upload-url': initJson.uploadUrl,
+        'content-range': contentRange,
+      },
+      body: slice as unknown as BodyInit,
+    });
+    const putJson = (await putResp.json()) as { done?: boolean; fileId?: string; error?: string };
+    if (!putResp.ok) {
+      throw new Error(putJson.error || 'อัปโหลดไปยัง Google Drive ไม่สำเร็จ');
+    }
+
+    offset = nextEnd;
+    if (onProgress) {
+      onProgress(Math.round((offset / total) * 100));
+    }
+    if (putJson.done && putJson.fileId) {
+      fileId = putJson.fileId;
+    }
+  }
+
+  if (!fileId) {
+    throw new Error('Google Drive ไม่ได้ส่งคืน fileId หลังอัปโหลดเสร็จ');
+  }
+  return fileId;
+}
+
 export async function publishCloudModel(
   model: ParsedStepModel,
   compressedBytes: Uint8Array,
@@ -603,13 +735,53 @@ export async function publishCloudModel(
 ): Promise<PrebakedModelEntry> {
   const { db } = requireFirebase();
   const modelId = makeModelSlug(model.displayName);
-  const chunkCount = Math.max(1, Math.ceil(compressedBytes.byteLength / CLOUD_CHUNK_BYTES));
   const version = `${compressedBytes.byteLength}-${Date.now()}`;
   const updatedIso = new Date().toISOString();
+
+  // Prefer Google Drive when configured (15 GB+ free storage, 1 file per model)
+  if (await checkDriveAvailable()) {
+    try {
+      const driveFileId = await uploadBytesToDrive(`${modelId}.s3dz`, compressedBytes, onProgress);
+      const url = `drive://${driveFileId}?size=${compressedBytes.byteLength}&v=${encodeURIComponent(version)}`;
+      await withTimeout(
+        setDoc(doc(db, 'published_models', modelId), {
+          name: model.displayName,
+          url,
+          driveFileId,
+          version,
+          bakedSizeBytes: compressedBytes.byteLength,
+          sourceSizeBytes: model.fileSizeBytes,
+          triangleCount: model.metadata.triangleCount,
+          vertexCount: model.metadata.vertexCount,
+          instancesCount: model.metadata.instancesCount,
+          hasColors: model.metadata.hasColors,
+          updatedBy: uploadedByUid,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      return {
+        id: modelId,
+        name: model.displayName,
+        url,
+        version,
+        updatedAt: updatedIso,
+        bakedSizeBytes: compressedBytes.byteLength,
+        sourceSizeBytes: model.fileSizeBytes,
+        triangleCount: model.metadata.triangleCount,
+        vertexCount: model.metadata.vertexCount,
+        instancesCount: model.metadata.instancesCount,
+        hasColors: model.metadata.hasColors,
+      };
+    } catch (err) {
+      throw new Error(mapFirebaseError(err));
+    }
+  }
+
+  // Fallback: chunked Firestore storage (free Spark plan, no Drive setup required)
+  const chunkCount = Math.max(1, Math.ceil(compressedBytes.byteLength / CLOUD_CHUNK_BYTES));
   const url = `firestore://${modelId}?chunks=${chunkCount}&v=${encodeURIComponent(version)}`;
 
   try {
-    // Upload chunks in parallel batches of 4 (100% free Firestore Spark tier, no Storage billing!)
     let uploaded = 0;
     const BATCH = 4;
     for (let start = 0; start < chunkCount; start += BATCH) {

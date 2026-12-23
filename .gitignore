@@ -17,6 +17,7 @@ public/step-files/*.STP
 .env
 .env.local
 .local-auth-db.json
+Key/
 .DS_Store
 Thumbs.db
 *.log

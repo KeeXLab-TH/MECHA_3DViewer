@@ -2,6 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import {
+  handleDriveDownload,
+  handleDriveStatus,
+  handleDriveUpload,
+  type NodeReq,
+  type NodeRes,
+} from './server/googleDrive';
 
 function stepFolderPlugin(): Plugin {
   const stepDir = path.resolve(__dirname, 'public', 'step-files');
@@ -23,19 +30,25 @@ function stepFolderPlugin(): Plugin {
       .sort((a, b) => a.name.localeCompare(b.name));
   };
 
+  const attachMiddlewares = (middlewares: {
+    use: (path: string, fn: (req: NodeReq, res: NodeRes) => void) => void;
+  }) => {
+    middlewares.use('/api/step-files', (_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ files: listStepFiles() }));
+    });
+    middlewares.use('/api/drive/status', (req, res) => void handleDriveStatus(req, res));
+    middlewares.use('/api/drive/upload', (req, res) => void handleDriveUpload(req, res));
+    middlewares.use('/api/drive/download', (req, res) => void handleDriveDownload(req, res));
+  };
+
   return {
     name: 'step-folder-api',
     configureServer(server) {
-      server.middlewares.use('/api/step-files', (_req, res) => {
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ files: listStepFiles() }));
-      });
+      attachMiddlewares(server.middlewares);
     },
     configurePreviewServer(server) {
-      server.middlewares.use('/api/step-files', (_req, res) => {
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ files: listStepFiles() }));
-      });
+      attachMiddlewares(server.middlewares);
     },
     closeBundle() {
       // Keep dist/ lightweight for mobile & static hosting: ship pre-baked dist/models/*.s3dz, not raw 50MB STEP sources
