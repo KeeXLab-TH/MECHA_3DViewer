@@ -23,13 +23,6 @@ import {
   type Firestore,
   type Timestamp,
 } from 'firebase/firestore';
-import {
-  getDownloadURL,
-  getStorage,
-  ref as storageRef,
-  uploadBytesResumable,
-  type FirebaseStorage,
-} from 'firebase/storage';
 import type { AuthUser, UserRole, UserStatus } from '../types/auth';
 import type { ParsedStepModel } from '../types/step';
 import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
@@ -56,7 +49,6 @@ export const isFirebaseConfigured = Boolean(
 let app: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
-let storageInstance: FirebaseStorage | null = null;
 let registrationInProgress = false;
 
 if (isFirebaseConfigured) {
@@ -65,7 +57,6 @@ if (isFirebaseConfigured) {
   dbInstance = initializeFirestore(app, {
     experimentalAutoDetectLongPolling: true,
   });
-  storageInstance = getStorage(app);
 }
 
 function withTimeout<T>(promise: Promise<T>, ms = 12000, msg?: string): Promise<T> {
@@ -148,10 +139,6 @@ function mapFirebaseError(err: unknown): string {
       return 'ไม่มีสิทธิ์เข้าถึงข้อมูล (กรุณา Publish กฎใน Firestore Database -> Rules)';
     case 'unavailable':
       return 'ไม่สามารถติดต่อ Firestore Database ได้ (ตรวจสอบว่าสร้าง Firestore Database ใน Firebase Console แล้ว)';
-    case 'storage/unauthorized':
-      return 'ไม่มีสิทธิ์อัปโหลดไฟล์ไปยัง Firebase Storage (กรุณา Publish กฎใน Storage -> Rules)';
-    case 'storage/canceled':
-      return 'ยกเลิกการอัปโหลดไฟล์';
     default:
       return err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ Firebase';
   }
@@ -544,6 +531,70 @@ export async function listPublishedCloudModels(): Promise<PrebakedModelEntry[]> 
   }
 }
 
+const CLOUD_CHUNK_BYTES = 500 * 1024; // 500 KB raw -> ~667 KB base64 (< 1 MiB Firestore doc limit)
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const sliceSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    const chunk = bytes.subarray(i, Math.min(i + sliceSize, bytes.length));
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+export async function downloadCloudModelBytes(
+  modelId: string,
+  chunkCount: number,
+  onProgress?: (pct: number) => void
+): Promise<ArrayBuffer> {
+  const { db } = requireFirebase();
+  const chunks: Uint8Array[] = new Array(chunkCount);
+  let completed = 0;
+  let totalBytes = 0;
+  const BATCH = 5;
+
+  for (let start = 0; start < chunkCount; start += BATCH) {
+    const end = Math.min(chunkCount, start + BATCH);
+    await Promise.all(
+      Array.from({ length: end - start }, async (_, offset) => {
+        const idx = start + offset;
+        const snap = await withTimeout(
+          getDoc(doc(db, 'published_models', modelId, 'chunks', String(idx))),
+          15000
+        );
+        if (!snap.exists()) {
+          throw new Error(`ไม่พบข้อมูลโมเดลส่วนที่ ${idx + 1}/${chunkCount}`);
+        }
+        const raw = base64ToUint8(String(snap.data().data ?? ''));
+        chunks[idx] = raw;
+        totalBytes += raw.byteLength;
+        completed += 1;
+        if (onProgress) {
+          onProgress(Math.min(99, Math.round((completed / chunkCount) * 100)));
+        }
+      })
+    );
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.byteLength;
+  }
+  return merged.buffer;
+}
+
 export async function publishCloudModel(
   model: ParsedStepModel,
   compressedBytes: Uint8Array,
@@ -551,39 +602,45 @@ export async function publishCloudModel(
   onProgress?: (pct: number) => void
 ): Promise<PrebakedModelEntry> {
   const { db } = requireFirebase();
-  if (!storageInstance) {
-    throw new Error('Firebase Storage ยังไม่พร้อมใช้งาน');
-  }
   const modelId = makeModelSlug(model.displayName);
-  const sRef = storageRef(storageInstance, `models/${modelId}.s3dz`);
+  const chunkCount = Math.max(1, Math.ceil(compressedBytes.byteLength / CLOUD_CHUNK_BYTES));
+  const version = `${compressedBytes.byteLength}-${Date.now()}`;
+  const updatedIso = new Date().toISOString();
+  const url = `firestore://${modelId}?chunks=${chunkCount}&v=${encodeURIComponent(version)}`;
 
   try {
-    const downloadUrl = await new Promise<string>((resolve, reject) => {
-      const task = uploadBytesResumable(sRef, compressedBytes, {
-        contentType: 'application/octet-stream',
-        cacheControl: 'public, max-age=0, must-revalidate',
-      });
-      task.on(
-        'state_changed',
-        (snap) => {
-          if (snap.totalBytes > 0 && onProgress) {
-            onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+    // Upload chunks in parallel batches of 4 (100% free Firestore Spark tier, no Storage billing!)
+    let uploaded = 0;
+    const BATCH = 4;
+    for (let start = 0; start < chunkCount; start += BATCH) {
+      const end = Math.min(chunkCount, start + BATCH);
+      await Promise.all(
+        Array.from({ length: end - start }, async (_, offset) => {
+          const idx = start + offset;
+          const from = idx * CLOUD_CHUNK_BYTES;
+          const to = Math.min(compressedBytes.byteLength, from + CLOUD_CHUNK_BYTES);
+          const slice = compressedBytes.subarray(from, to);
+          await withTimeout(
+            setDoc(doc(db, 'published_models', modelId, 'chunks', String(idx)), {
+              data: uint8ToBase64(slice),
+              version,
+            }),
+            20000
+          );
+          uploaded += 1;
+          if (onProgress) {
+            onProgress(Math.round((uploaded / chunkCount) * 100));
           }
-        },
-        (err) => reject(err),
-        () => {
-          getDownloadURL(task.snapshot.ref).then(resolve, reject);
-        }
+        })
       );
-    });
+    }
 
-    const version = `${compressedBytes.byteLength}-${Date.now()}`;
-    const updatedIso = new Date().toISOString();
     await withTimeout(
       setDoc(doc(db, 'published_models', modelId), {
         name: model.displayName,
-        url: downloadUrl,
+        url,
         version,
+        chunkCount,
         bakedSizeBytes: compressedBytes.byteLength,
         sourceSizeBytes: model.fileSizeBytes,
         triangleCount: model.metadata.triangleCount,
@@ -598,7 +655,7 @@ export async function publishCloudModel(
     return {
       id: modelId,
       name: model.displayName,
-      url: downloadUrl,
+      url,
       version,
       updatedAt: updatedIso,
       bakedSizeBytes: compressedBytes.byteLength,

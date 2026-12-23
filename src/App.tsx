@@ -11,6 +11,7 @@ import { AuthGate } from './components/AuthGate';
 import { AdminModal } from './components/AdminModal';
 import { ShareModal } from './components/ShareModal';
 import {
+  downloadCloudModelBytes,
   getPublicModelShareInfo,
   getPublishedCloudModel,
   listPublicModelMap,
@@ -359,39 +360,54 @@ export default function App() {
       setLoading({ title: entry.name, stage: 'กำลังดาวน์โหลดโมเดล...', startedAt: Date.now() });
 
       try {
-        const versionTag =
-          entry.version ||
-          `${entry.bakedSizeBytes}-${entry.sourceSizeBytes}-${entry.triangleCount}`;
-        const fetchUrl = entry.url.includes('?')
-          ? `${entry.url}&v=${encodeURIComponent(versionTag)}`
-          : `${entry.url}?v=${encodeURIComponent(versionTag)}`;
-        const resp = await fetch(fetchUrl, { cache: 'no-cache' });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const total = Number(resp.headers.get('content-length') || entry.bakedSizeBytes || 0);
         let buffer: ArrayBuffer;
 
-        if (resp.body && total > 512 * 1024) {
-          const reader = resp.body.getReader();
-          const chunks: Uint8Array[] = [];
-          let received = 0;
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (reqId !== requestIdRef.current) return;
-            chunks.push(value);
-            received += value.byteLength;
-            const pct = Math.min(99, Math.round((received / total) * 100));
-            setLoading((prev) => (prev ? { ...prev, stage: `กำลังดาวน์โหลดโมเดล ${pct}%` } : prev));
-          }
-          const merged = new Uint8Array(received);
-          let pos = 0;
-          for (const c of chunks) {
-            merged.set(c, pos);
-            pos += c.byteLength;
-          }
-          buffer = merged.buffer;
+        if (entry.url.startsWith('firestore://')) {
+          const parsedUrl = new URL(entry.url.replace('firestore://', 'https://cloud.local/'));
+          const chunkCount = Math.max(1, Number(parsedUrl.searchParams.get('chunks') || '1'));
+          buffer = await downloadCloudModelBytes(entry.id, chunkCount, (pct) => {
+            if (reqId === requestIdRef.current) {
+              setLoading((prev) =>
+                prev ? { ...prev, stage: `กำลังดาวน์โหลดโมเดล ${pct}%` } : prev
+              );
+            }
+          });
         } else {
-          buffer = await resp.arrayBuffer();
+          const versionTag =
+            entry.version ||
+            `${entry.bakedSizeBytes}-${entry.sourceSizeBytes}-${entry.triangleCount}`;
+          const fetchUrl = entry.url.includes('?')
+            ? `${entry.url}&v=${encodeURIComponent(versionTag)}`
+            : `${entry.url}?v=${encodeURIComponent(versionTag)}`;
+          const resp = await fetch(fetchUrl, { cache: 'no-cache' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const total = Number(resp.headers.get('content-length') || entry.bakedSizeBytes || 0);
+
+          if (resp.body && total > 512 * 1024) {
+            const reader = resp.body.getReader();
+            const chunks: Uint8Array[] = [];
+            let received = 0;
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (reqId !== requestIdRef.current) return;
+              chunks.push(value);
+              received += value.byteLength;
+              const pct = Math.min(99, Math.round((received / total) * 100));
+              setLoading((prev) =>
+                prev ? { ...prev, stage: `กำลังดาวน์โหลดโมเดล ${pct}%` } : prev
+              );
+            }
+            const merged = new Uint8Array(received);
+            let pos = 0;
+            for (const c of chunks) {
+              merged.set(c, pos);
+              pos += c.byteLength;
+            }
+            buffer = merged.buffer;
+          } else {
+            buffer = await resp.arrayBuffer();
+          }
         }
 
         if (reqId !== requestIdRef.current) return;

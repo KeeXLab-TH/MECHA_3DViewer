@@ -66,12 +66,19 @@ service cloud.firestore {
       allow create, update, delete: if canUserShare();
     }
 
-    // Cloud-published 3D models uploaded directly from the web app
+    // Cloud-published 3D models uploaded directly from the web app (stored free in Firestore chunks)
     match /published_models/{modelId} {
       allow get: if true;
       allow list: if isSignedIn();
       allow create, update: if canUserImport();
       allow delete: if isApprovedAdmin();
+
+      match /chunks/{chunkIndex} {
+        allow get: if true;
+        allow list: if false;
+        allow create, update: if canUserImport();
+        allow delete: if canUserImport() || isApprovedAdmin();
+      }
     }
   }
 }
