@@ -12,16 +12,17 @@ const FIREBASE_API_KEY =
 const MAX_CHUNK_BYTES = 3 * 1024 * 1024; // 3 MB (< 4.5 MB Vercel Serverless limit)
 
 function getDriveConfig() {
+  const scriptUrl = process.env.GOOGLE_DRIVE_SCRIPT_URL?.trim() ?? '';
   const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim() ?? '';
   const rawKey = process.env.GOOGLE_PRIVATE_KEY?.trim() ?? '';
   const privateKey = rawKey.replace(/\\n/g, '\n');
   const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID?.trim() ?? '';
-  return { clientEmail, privateKey, folderId };
+  return { scriptUrl, clientEmail, privateKey, folderId };
 }
 
 export function isDriveConfigured(): boolean {
-  const { clientEmail, privateKey, folderId } = getDriveConfig();
-  return Boolean(clientEmail && privateKey && folderId);
+  const { scriptUrl, clientEmail, privateKey, folderId } = getDriveConfig();
+  return Boolean((scriptUrl && folderId) || (clientEmail && privateKey && folderId));
 }
 
 function sendJson(res: NodeRes, status: number, data: unknown) {
@@ -185,7 +186,33 @@ export async function handleDriveUpload(req: NodeReq, res: NodeRes): Promise<voi
         return;
       }
 
-      const { folderId } = getDriveConfig();
+      const { scriptUrl, folderId } = getDriveConfig();
+
+      if (scriptUrl) {
+        const scriptResp = await fetch(scriptUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'init', fileName, totalSize, folderId }),
+          redirect: 'follow',
+        });
+        const scriptJson = (await scriptResp.json()) as {
+          uploadUrl?: string;
+          existingFileId?: string | null;
+          error?: string;
+        };
+        if (!scriptResp.ok || !scriptJson.uploadUrl) {
+          sendJson(res, 502, {
+            error: scriptJson.error || `Google Drive script init failed (${scriptResp.status})`,
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          uploadUrl: scriptJson.uploadUrl,
+          existingFileId: scriptJson.existingFileId ?? null,
+        });
+        return;
+      }
+
       const token = await getDriveAccessToken();
 
       // Check if a file with the exact same name already exists in the folder -> overwrite it!
@@ -296,6 +323,36 @@ export async function handleDriveDownload(req: NodeReq, res: NodeRes): Promise<v
     const start = Math.max(0, Number(reqUrl.searchParams.get('start') ?? '0'));
     const requestedEnd = Number(reqUrl.searchParams.get('end') ?? String(start + MAX_CHUNK_BYTES - 1));
     const end = Math.min(requestedEnd, start + MAX_CHUNK_BYTES - 1);
+
+    const { scriptUrl } = getDriveConfig();
+    if (scriptUrl) {
+      const scriptResp = await fetch(scriptUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'downloadChunk', fileId, start, end }),
+        redirect: 'follow',
+      });
+      const scriptJson = (await scriptResp.json()) as {
+        base64?: string;
+        contentRange?: string;
+        error?: string;
+      };
+      if (!scriptResp.ok || !scriptJson.base64) {
+        sendJson(res, 502, {
+          error: scriptJson.error || `Google Drive script download error (${scriptResp.status})`,
+        });
+        return;
+      }
+      const buf = Buffer.from(scriptJson.base64, 'base64');
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Cache-Control', 'no-store');
+      if (scriptJson.contentRange) {
+        res.setHeader('X-Content-Range', scriptJson.contentRange);
+      }
+      res.end(buf);
+      return;
+    }
 
     const token = await getDriveAccessToken();
     const driveResp = await fetch(
