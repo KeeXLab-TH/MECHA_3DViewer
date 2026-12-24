@@ -364,9 +364,11 @@ export default function App() {
         let buffer: ArrayBuffer;
 
         if (entry.url.startsWith('drive://')) {
-          const parsedUrl = new URL(entry.url.replace('drive://', 'https://drive.local/'));
-          const fileId = parsedUrl.hostname;
-          const totalSize = Number(parsedUrl.searchParams.get('size') || entry.bakedSizeBytes || '0');
+          const withoutScheme = entry.url.slice('drive://'.length);
+          const [rawPath, rawQuery = ''] = withoutScheme.split('?');
+          const fileId = rawPath.replace(/^\/+|\/+$/g, '');
+          const searchParams = new URLSearchParams(rawQuery);
+          const totalSize = Number(searchParams.get('size') || entry.bakedSizeBytes || '0');
           buffer = await downloadDriveModelBytes(fileId, totalSize, (pct) => {
             if (reqId === requestIdRef.current) {
               setLoading((prev) =>
