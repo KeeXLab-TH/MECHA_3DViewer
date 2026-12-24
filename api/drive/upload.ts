@@ -1,4 +1,4 @@
-import { handleDriveUpload, type NodeReq, type NodeRes } from '../../server/googleDrive';
+import { handleDriveUpload, type NodeReq, type NodeRes } from '../../server/googleDrive.js';
 
 export const config = {
   api: {
