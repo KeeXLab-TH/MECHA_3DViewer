@@ -11,6 +11,7 @@ import { AuthGate } from './components/AuthGate';
 import { AdminModal } from './components/AdminModal';
 import { ShareModal } from './components/ShareModal';
 import {
+  deleteCloudModel,
   downloadCloudModelBytes,
   downloadDriveModelBytes,
   getPublicModelShareInfo,
@@ -348,6 +349,35 @@ export default function App() {
       }
     },
     [activePrebakedId, model]
+  );
+
+  const deletePrebaked = useCallback(
+    async (entry: PrebakedModelEntry) => {
+      try {
+        await deleteCloudModel(entry.id);
+        setPrebaked((prev) => prev.filter((m) => m.id !== entry.id));
+        setPublicModelMap((prev) => {
+          if (!prev.has(entry.id)) return prev;
+          const next = new Map(prev);
+          next.delete(entry.id);
+          return next;
+        });
+        if (activePrebakedId === entry.id) {
+          setActivePrebakedId(null);
+        }
+        setCloudSyncMsg(`ลบโมเดล ${entry.name} ออกจากรายการเผยแพร่แล้ว`);
+        window.setTimeout(() => {
+          setCloudSyncMsg((prev) =>
+            prev?.startsWith(`ลบโมเดล ${entry.name}`) ? null : prev
+          );
+        }, 3500);
+      } catch (err) {
+        setError(
+          `ลบโมเดลไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    },
+    [activePrebakedId]
   );
 
   const openPrebaked = useCallback(
@@ -889,6 +919,7 @@ export default function App() {
           dragging={dragging}
           canImport={authUser.canImport}
           canShare={authUser.canShare}
+          canDeletePrebaked={authUser.role === 'admin'}
           recents={recents}
           prebaked={visiblePrebaked}
           allPrebaked={prebaked}
@@ -898,6 +929,7 @@ export default function App() {
           onOpenRecent={openRecent}
           onDeleteRecent={deleteRecent}
           onOpenPrebaked={(e) => void openPrebaked(e)}
+          onDeletePrebaked={deletePrebaked}
           onTogglePublicShare={toggleShareById}
           onOpenShareModal={(target) => setShareTargetModal(target)}
         />

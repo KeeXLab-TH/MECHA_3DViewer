@@ -841,3 +841,15 @@ export async function publishCloudModel(
     throw new Error(mapFirebaseError(err));
   }
 }
+
+export async function deleteCloudModel(modelId: string): Promise<void> {
+  const { db } = requireFirebase();
+  try {
+    await withTimeout(deleteDoc(doc(db, 'published_models', modelId)));
+    await deleteDoc(doc(db, 'shared_models', modelId)).catch(() => {
+      // ignore if share doc does not exist
+    });
+  } catch (err) {
+    throw new Error(mapFirebaseError(err));
+  }
+}

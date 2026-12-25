@@ -28,6 +28,7 @@ import { normalizeModelName } from '../utils/modelCache';
 import { fmtBytes, fmtCompact, timeAgo } from '../utils/format';
 
 export type BrowserViewMode =
+  | 'cards'
   | 'extra-large'
   | 'large'
   | 'medium'
@@ -37,7 +38,7 @@ export type BrowserViewMode =
   | 'tiles'
   | 'content';
 
-const VIEW_MODE_STORAGE_KEY = 'initial-3d-viewer:browser-view-mode';
+const VIEW_MODE_STORAGE_KEY = 'initial-3d-viewer:browser-view-mode:v2';
 
 const VIEW_OPTIONS: {
   id: BrowserViewMode;
@@ -45,6 +46,7 @@ const VIEW_OPTIONS: {
   en: string;
   icon: React.ReactNode;
 }[] = [
+  { id: 'cards', label: 'การ์ดแนวนอน', en: 'Horizontal cards', icon: <LayoutGrid size={15} /> },
   { id: 'extra-large', label: 'ไอคอนใหญ่พิเศษ', en: 'Extra large icons', icon: <Monitor size={15} /> },
   { id: 'large', label: 'ไอคอนใหญ่', en: 'Large icons', icon: <Square size={15} /> },
   { id: 'medium', label: 'ไอคอนกลาง', en: 'Medium icons', icon: <LayoutGrid size={15} /> },
@@ -59,6 +61,7 @@ interface EmptyStateProps {
   dragging: boolean;
   canImport: boolean;
   canShare: boolean;
+  canDeletePrebaked: boolean;
   recents: RecentEntry[];
   prebaked: PrebakedModelEntry[];
   allPrebaked: PrebakedModelEntry[];
@@ -66,8 +69,9 @@ interface EmptyStateProps {
   onPickFile: () => void;
   onOpenSample: () => void;
   onOpenRecent: (e: RecentEntry) => void;
-  onDeleteRecent: (e: RecentEntry) => void;
+  onDeleteRecent: (e: RecentEntry) => Promise<void> | void;
   onOpenPrebaked: (e: PrebakedModelEntry) => void;
+  onDeletePrebaked: (e: PrebakedModelEntry) => Promise<void> | void;
   onTogglePublicShare: (id: string, name: string) => Promise<void>;
   onOpenShareModal: (target: { id: string; name: string; isPublished: boolean }) => void;
 }
@@ -76,6 +80,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   dragging,
   canImport,
   canShare,
+  canDeletePrebaked,
   recents,
   prebaked,
   allPrebaked,
@@ -85,6 +90,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   onOpenRecent,
   onDeleteRecent,
   onOpenPrebaked,
+  onDeletePrebaked,
   onTogglePublicShare,
   onOpenShareModal,
 }) => {
@@ -95,13 +101,19 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
     } catch {
       // ignore
     }
-    return 'tiles';
+    return 'cards';
   });
 
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [openDotsKey, setOpenDotsKey] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<
+    | { kind: 'recent'; item: RecentEntry }
+    | { kind: 'prebaked'; item: PrebakedModelEntry }
+    | null
+  >(null);
+  const [deleting, setDeleting] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   const changeViewMode = (next: BrowserViewMode) => {
@@ -265,31 +277,70 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                     return (
                       <div key={r.key} className={`browser-card glass mode-${viewMode}`}>
                         <button className="browser-main" onClick={() => onOpenRecent(r)}>
-                          <span className="browser-icon">
-                            <Zap size={viewMode === 'extra-large' ? 28 : viewMode === 'large' ? 22 : 16} />
-                          </span>
-                          <span className="browser-text">
-                            <span className="browser-name" title={r.name}>
-                              {r.name}
-                              {isPub && (
-                                <span className="pub-pill" title="เปิดแชร์สาธารณะอยู่">
-                                  <Globe size={11} /> สาธารณะ
-                                </span>
-                              )}
-                            </span>
-                            <span className="browser-sub">
-                              {fmtBytes(r.size)} · {fmtCompact(r.triangleCount)} สามเหลี่ยม · {timeAgo(r.savedAt)}
-                            </span>
-                          </span>
-                          {viewMode === 'details' && (
+                          {viewMode === 'cards' ? (
                             <>
-                              <span className="detail-col">{fmtBytes(r.size)}</span>
-                              <span className="detail-col">{fmtCompact(r.triangleCount)}</span>
-                              <span className="detail-col">{timeAgo(r.savedAt)}</span>
+                              <div className="card-thumb recent">
+                                <div className="card-thumb-grid" />
+                                <div className="card-thumb-center">
+                                  <Zap size={30} strokeWidth={1.8} />
+                                </div>
+                                <span className="card-thumb-ext">
+                                  {r.name.split('.').pop()?.toUpperCase() || 'STEP'}
+                                </span>
+                                {isPub && (
+                                  <span className="card-thumb-pub" title="เปิดแชร์สาธารณะอยู่">
+                                    <Globe size={11} /> สาธารณะ
+                                  </span>
+                                )}
+                              </div>
+                              <div className="card-body">
+                                <span className="card-badge-icon">
+                                  <Zap size={13} />
+                                </span>
+                                <span className="browser-name" title={r.name}>
+                                  {r.name}
+                                </span>
+                                <span className="card-meta">
+                                  {fmtCompact(r.triangleCount)} สามเหลี่ยม · {fmtBytes(r.size)}
+                                </span>
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <span className="browser-icon">
+                                <Zap size={viewMode === 'extra-large' ? 28 : viewMode === 'large' ? 22 : 16} />
+                              </span>
+                              <span className="browser-text">
+                                <span className="browser-name" title={r.name}>
+                                  {r.name}
+                                  {isPub && (
+                                    <span className="pub-pill" title="เปิดแชร์สาธารณะอยู่">
+                                      <Globe size={11} /> สาธารณะ
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="browser-sub">
+                                  {fmtBytes(r.size)} · {fmtCompact(r.triangleCount)} สามเหลี่ยม · {timeAgo(r.savedAt)}
+                                </span>
+                              </span>
+                              {viewMode === 'details' && (
+                                <>
+                                  <span className="detail-col">{fmtBytes(r.size)}</span>
+                                  <span className="detail-col">{fmtCompact(r.triangleCount)}</span>
+                                  <span className="detail-col">{timeAgo(r.savedAt)}</span>
+                                </>
+                              )}
                             </>
                           )}
                         </button>
-                        <div className="dots-wrap">
+                        <div className={viewMode === 'cards' ? 'card-footer' : undefined}>
+                          {viewMode === 'cards' && (
+                            <span className="card-source">
+                              <Monitor size={12} />
+                              <span>บนเครื่องนี้ · {timeAgo(r.savedAt)}</span>
+                            </span>
+                          )}
+                          <div className="dots-wrap">
                           <button
                             type="button"
                             className={`dots-btn ${menuOpen ? 'active' : ''}`}
@@ -356,7 +407,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                                 className="dots-item danger"
                                 onClick={() => {
                                   setOpenDotsKey(null);
-                                  onDeleteRecent(r);
+                                  setConfirmDelete({ kind: 'recent', item: r });
                                 }}
                               >
                                 <Trash2 size={14} />
@@ -364,6 +415,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                               </button>
                             </div>
                           )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -395,31 +447,70 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                     return (
                       <div key={p.id} className={`browser-card glass mode-${viewMode}`}>
                         <button className="browser-main" onClick={() => onOpenPrebaked(p)}>
-                          <span className="browser-icon alt">
-                            <Box size={viewMode === 'extra-large' ? 28 : viewMode === 'large' ? 22 : 16} />
-                          </span>
-                          <span className="browser-text">
-                            <span className="browser-name" title={p.name}>
-                              {p.name}
-                              {isPub && (
-                                <span className="pub-pill" title="เปิดแชร์สาธารณะอยู่">
-                                  <Globe size={11} /> สาธารณะ
-                                </span>
-                              )}
-                            </span>
-                            <span className="browser-sub">
-                              {fmtBytes(p.bakedSizeBytes)} · {fmtCompact(p.triangleCount)} สามเหลี่ยม
-                            </span>
-                          </span>
-                          {viewMode === 'details' && (
+                          {viewMode === 'cards' ? (
                             <>
-                              <span className="detail-col">{fmtBytes(p.bakedSizeBytes)}</span>
-                              <span className="detail-col">{fmtCompact(p.triangleCount)}</span>
-                              <span className="detail-col">{isPub ? 'สาธารณะ' : 'ส่วนตัว'}</span>
+                              <div className="card-thumb">
+                                <div className="card-thumb-grid" />
+                                <div className="card-thumb-center">
+                                  <Box size={30} strokeWidth={1.8} />
+                                </div>
+                                <span className="card-thumb-ext">
+                                  {p.name.split('.').pop()?.toUpperCase() || 'STEP'}
+                                </span>
+                                {isPub && (
+                                  <span className="card-thumb-pub" title="เปิดแชร์สาธารณะอยู่">
+                                    <Globe size={11} /> สาธารณะ
+                                  </span>
+                                )}
+                              </div>
+                              <div className="card-body">
+                                <span className="card-badge-icon alt">
+                                  <Box size={13} />
+                                </span>
+                                <span className="browser-name" title={p.name}>
+                                  {p.name}
+                                </span>
+                                <span className="card-meta">
+                                  {fmtCompact(p.triangleCount)} สามเหลี่ยม · {fmtBytes(p.bakedSizeBytes)}
+                                </span>
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <span className="browser-icon alt">
+                                <Box size={viewMode === 'extra-large' ? 28 : viewMode === 'large' ? 22 : 16} />
+                              </span>
+                              <span className="browser-text">
+                                <span className="browser-name" title={p.name}>
+                                  {p.name}
+                                  {isPub && (
+                                    <span className="pub-pill" title="เปิดแชร์สาธารณะอยู่">
+                                      <Globe size={11} /> สาธารณะ
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="browser-sub">
+                                  {fmtBytes(p.bakedSizeBytes)} · {fmtCompact(p.triangleCount)} สามเหลี่ยม
+                                </span>
+                              </span>
+                              {viewMode === 'details' && (
+                                <>
+                                  <span className="detail-col">{fmtBytes(p.bakedSizeBytes)}</span>
+                                  <span className="detail-col">{fmtCompact(p.triangleCount)}</span>
+                                  <span className="detail-col">{isPub ? 'สาธารณะ' : 'ส่วนตัว'}</span>
+                                </>
+                              )}
                             </>
                           )}
                         </button>
-                        <div className="dots-wrap">
+                        <div className={viewMode === 'cards' ? 'card-footer' : undefined}>
+                          {viewMode === 'cards' && (
+                            <span className="card-source">
+                              {isPub ? <Globe size={12} /> : <Lock size={12} />}
+                              <span>{isPub ? 'เปิดแชร์สาธารณะ' : 'ส่วนตัว'}</span>
+                            </span>
+                          )}
+                          <div className="dots-wrap">
                           <button
                             type="button"
                             className={`dots-btn ${menuOpen ? 'active' : ''}`}
@@ -482,8 +573,21 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                                   </button>
                                 </>
                               )}
+                              {canDeletePrebaked && (
+                                <button
+                                  className="dots-item danger"
+                                  onClick={() => {
+                                    setOpenDotsKey(null);
+                                    setConfirmDelete({ kind: 'prebaked', item: p });
+                                  }}
+                                >
+                                  <Trash2 size={14} />
+                                  <span>ลบโมเดล</span>
+                                </button>
+                              )}
                             </div>
                           )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -523,6 +627,69 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
               <span className="ctx-en">{opt.en}</span>
             </button>
           ))}
+        </div>
+      )}
+
+      {confirmDelete && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-delete-title"
+          onClick={() => {
+            if (!deleting) setConfirmDelete(null);
+          }}
+        >
+          <div className="confirm-modal glass" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-head">
+              <div className="confirm-icon">
+                <Trash2 size={20} />
+              </div>
+              <div>
+                <h3 id="confirm-delete-title">
+                  {confirmDelete.kind === 'prebaked'
+                    ? 'ยืนยันการลบโมเดลที่เผยแพร่'
+                    : 'ยืนยันการลบออกจากรายการล่าสุด'}
+                </h3>
+                <p>
+                  คุณต้องการลบ <strong>{confirmDelete.item.name}</strong>{' '}
+                  {confirmDelete.kind === 'prebaked'
+                    ? 'ออกจากรายการโมเดลที่เผยแพร่หรือไม่?'
+                    : 'ออกจากรายการไฟล์ล่าสุดบนเครื่องนี้หรือไม่?'}
+                </p>
+              </div>
+            </div>
+            <div className="confirm-actions">
+              <button
+                type="button"
+                className="confirm-cancel"
+                disabled={deleting}
+                onClick={() => setConfirmDelete(null)}
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                className="confirm-danger"
+                disabled={deleting}
+                onClick={async () => {
+                  setDeleting(true);
+                  try {
+                    if (confirmDelete.kind === 'prebaked') {
+                      await onDeletePrebaked(confirmDelete.item);
+                    } else {
+                      await onDeleteRecent(confirmDelete.item);
+                    }
+                    setConfirmDelete(null);
+                  } finally {
+                    setDeleting(false);
+                  }
+                }}
+              >
+                {deleting ? 'กำลังลบ...' : 'ยืนยันการลบ'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
