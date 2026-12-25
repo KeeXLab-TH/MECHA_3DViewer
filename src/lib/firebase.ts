@@ -502,6 +502,7 @@ function mapPublishedDoc(id: string, data: Record<string, unknown>): PrebakedMod
     vertexCount: Number(data.vertexCount ?? 0),
     instancesCount: Number(data.instancesCount ?? 1),
     hasColors: Boolean(data.hasColors),
+    thumbnail: typeof data.thumbnail === 'string' ? data.thumbnail : undefined,
   };
 }
 
@@ -731,7 +732,8 @@ export async function publishCloudModel(
   model: ParsedStepModel,
   compressedBytes: Uint8Array,
   uploadedByUid: string,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  thumbnail?: string
 ): Promise<PrebakedModelEntry> {
   const { db } = requireFirebase();
   const modelId = makeModelSlug(model.displayName);
@@ -755,6 +757,7 @@ export async function publishCloudModel(
           vertexCount: model.metadata.vertexCount,
           instancesCount: model.metadata.instancesCount,
           hasColors: model.metadata.hasColors,
+          ...(thumbnail ? { thumbnail } : {}),
           updatedBy: uploadedByUid,
           updatedAt: serverTimestamp(),
         })
@@ -771,6 +774,7 @@ export async function publishCloudModel(
         vertexCount: model.metadata.vertexCount,
         instancesCount: model.metadata.instancesCount,
         hasColors: model.metadata.hasColors,
+        ...(thumbnail ? { thumbnail } : {}),
       };
     } catch (err) {
       throw new Error(mapFirebaseError(err));
@@ -819,6 +823,7 @@ export async function publishCloudModel(
         vertexCount: model.metadata.vertexCount,
         instancesCount: model.metadata.instancesCount,
         hasColors: model.metadata.hasColors,
+        ...(thumbnail ? { thumbnail } : {}),
         updatedBy: uploadedByUid,
         updatedAt: serverTimestamp(),
       })
@@ -836,6 +841,7 @@ export async function publishCloudModel(
       vertexCount: model.metadata.vertexCount,
       instancesCount: model.metadata.instancesCount,
       hasColors: model.metadata.hasColors,
+      ...(thumbnail ? { thumbnail } : {}),
     };
   } catch (err) {
     throw new Error(mapFirebaseError(err));

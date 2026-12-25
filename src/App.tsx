@@ -31,6 +31,7 @@ import {
   type PrebakedManifest,
   type PrebakedModelEntry,
 } from './utils/stepMeshFormat';
+import { generateModelThumbnail, saveLocalThumbnail } from './utils/modelThumbnail';
 import {
   deleteCached,
   getCached,
@@ -161,17 +162,25 @@ export default function App() {
     setRecents(await listRecent());
   }, []);
 
-  const syncModelToCloud = useCallback(async (parsed: ParsedStepModel) => {
+  const syncModelToCloud = useCallback(async (parsed: ParsedStepModel, precomputedThumb?: string) => {
     const curUser = authUserRef.current;
     if (!curUser || !curUser.canImport) return;
 
     const slug = makeModelSlug(parsed.displayName);
     setCloudSyncMsg(`กำลังบันทึก ${slug} ลงระบบคลาวด์...`);
     try {
+      const thumb = precomputedThumb ?? generateModelThumbnail(parsed);
+      if (thumb) saveLocalThumbnail(slug, thumb);
       const encoded = await encodePrebakedStepMesh(parsed);
-      const published = await publishCloudModel(parsed, encoded, curUser.id, (pct) => {
-        setCloudSyncMsg(`กำลังบันทึก ${slug} ลงระบบคลาวด์ ${pct}%`);
-      });
+      const published = await publishCloudModel(
+        parsed,
+        encoded,
+        curUser.id,
+        (pct) => {
+          setCloudSyncMsg(`กำลังบันทึก ${slug} ลงระบบคลาวด์ ${pct}%`);
+        },
+        thumb
+      );
       setPrebaked((prev) => {
         const next = prev.filter((m) => m.id !== published.id);
         return [published, ...next];
@@ -222,8 +231,10 @@ export default function App() {
         setError(null);
         if (p?.key) {
           setModelUrlParam(parsed.displayName);
-          void putCached(p.key, parsed).then(refreshRecents);
-          void syncModelToCloud(parsed);
+          const thumb = generateModelThumbnail(parsed);
+          if (thumb) saveLocalThumbnail(makeModelSlug(parsed.displayName), thumb);
+          void putCached(p.key, parsed, thumb).then(refreshRecents);
+          void syncModelToCloud(parsed, thumb);
         } else {
           clearModelUrlParam();
         }
@@ -292,8 +303,10 @@ export default function App() {
           setActivePrebakedId(null);
           lastFileRef.current = null;
           setModelUrlParam(file.name);
-          void putCached(key, parsed).then(refreshRecents);
-          void syncModelToCloud(parsed);
+          const thumb = generateModelThumbnail(parsed);
+          if (thumb) saveLocalThumbnail(makeModelSlug(file.name), thumb);
+          void putCached(key, parsed, thumb).then(refreshRecents);
+          void syncModelToCloud(parsed, thumb);
         } catch (e) {
           setError(`เปิดไฟล์ไม่ได้: ${String(e)}`);
         }
@@ -319,7 +332,17 @@ export default function App() {
         setActivePrebakedId(null);
         lastFileRef.current = null;
         setModelUrlParam(entry.name);
-        void touchCached(entry.key).then(refreshRecents);
+        if (!entry.thumbnail) {
+          const thumb = generateModelThumbnail(cached);
+          if (thumb) {
+            saveLocalThumbnail(makeModelSlug(entry.name), thumb);
+            void putCached(entry.key, cached, thumb).then(refreshRecents);
+          } else {
+            void touchCached(entry.key).then(refreshRecents);
+          }
+        } else {
+          void touchCached(entry.key).then(refreshRecents);
+        }
       } else {
         setError('ไม่พบข้อมูลที่บันทึกไว้ กรุณาเปิดไฟล์อีกครั้ง');
         clearModelUrlParam();
@@ -460,6 +483,15 @@ export default function App() {
         if (reqId !== requestIdRef.current) return;
         setModel(parsed);
         setActivePrebakedId(entry.id);
+        if (!entry.thumbnail) {
+          const thumb = generateModelThumbnail(parsed);
+          if (thumb) {
+            saveLocalThumbnail(entry.id, thumb);
+            setPrebaked((prev) =>
+              prev.map((m) => (m.id === entry.id ? { ...m, thumbnail: thumb } : m))
+            );
+          }
+        }
         if (options.remember) {
           setLastOpened({ type: 'prebaked', id: entry.id, name: entry.name });
         }

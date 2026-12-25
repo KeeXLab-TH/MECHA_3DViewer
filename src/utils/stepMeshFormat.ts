@@ -12,6 +12,7 @@ export interface PrebakedModelEntry {
   vertexCount: number;
   instancesCount: number;
   hasColors: boolean;
+  thumbnail?: string;
 }
 
 export interface PrebakedManifest {

@@ -1300,6 +1300,15 @@ button {
   background-size: 18px 18px;
 }
 
+.card-thumb-img {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 6px;
+  z-index: 1;
+}
+
 .card-thumb-center {
   position: relative;
   width: 56px;

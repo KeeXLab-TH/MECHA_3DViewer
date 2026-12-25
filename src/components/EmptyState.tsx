@@ -26,6 +26,8 @@ import type { RecentEntry } from '../utils/modelCache';
 import type { PrebakedModelEntry } from '../utils/stepMeshFormat';
 import { normalizeModelName } from '../utils/modelCache';
 import { fmtBytes, fmtCompact, timeAgo } from '../utils/format';
+import { getLocalThumbnail } from '../utils/modelThumbnail';
+import { makeModelSlug } from '../lib/firebase';
 
 export type BrowserViewMode =
   | 'cards'
@@ -274,6 +276,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                     const shareTarget = resolveRecentShareTarget(r);
                     const isPub = publicModelIds.has(shareTarget.id);
                     const isSharing = sharingId === shareTarget.id;
+                    const thumb = r.thumbnail || getLocalThumbnail(makeModelSlug(r.name));
                     return (
                       <div key={r.key} className={`browser-card glass mode-${viewMode}`}>
                         <button className="browser-main" onClick={() => onOpenRecent(r)}>
@@ -281,9 +284,18 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                             <>
                               <div className="card-thumb recent">
                                 <div className="card-thumb-grid" />
-                                <div className="card-thumb-center">
-                                  <Zap size={30} strokeWidth={1.8} />
-                                </div>
+                                {thumb ? (
+                                  <img
+                                    className="card-thumb-img"
+                                    src={thumb}
+                                    alt={r.name}
+                                    loading="lazy"
+                                  />
+                                ) : (
+                                  <div className="card-thumb-center">
+                                    <Zap size={30} strokeWidth={1.8} />
+                                  </div>
+                                )}
                                 <span className="card-thumb-ext">
                                   {r.name.split('.').pop()?.toUpperCase() || 'STEP'}
                                 </span>
@@ -444,6 +456,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                     const dotsKey = `prebaked:${p.id}`;
                     const menuOpen = openDotsKey === dotsKey;
                     const isSharing = sharingId === p.id;
+                    const thumb = p.thumbnail || getLocalThumbnail(p.id);
                     return (
                       <div key={p.id} className={`browser-card glass mode-${viewMode}`}>
                         <button className="browser-main" onClick={() => onOpenPrebaked(p)}>
@@ -451,9 +464,18 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                             <>
                               <div className="card-thumb">
                                 <div className="card-thumb-grid" />
-                                <div className="card-thumb-center">
-                                  <Box size={30} strokeWidth={1.8} />
-                                </div>
+                                {thumb ? (
+                                  <img
+                                    className="card-thumb-img"
+                                    src={thumb}
+                                    alt={p.name}
+                                    loading="lazy"
+                                  />
+                                ) : (
+                                  <div className="card-thumb-center">
+                                    <Box size={30} strokeWidth={1.8} />
+                                  </div>
+                                )}
                                 <span className="card-thumb-ext">
                                   {p.name.split('.').pop()?.toUpperCase() || 'STEP'}
                                 </span>

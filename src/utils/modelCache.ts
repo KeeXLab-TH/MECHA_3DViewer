@@ -13,6 +13,7 @@ export interface RecentEntry {
   triangleCount: number;
   instancesCount: number;
   hasColors: boolean;
+  thumbnail?: string;
 }
 
 export type LastOpenedTarget =
@@ -134,7 +135,11 @@ export async function getCached(key: string): Promise<ParsedStepModel | null> {
   }
 }
 
-export async function putCached(key: string, model: ParsedStepModel): Promise<void> {
+export async function putCached(
+  key: string,
+  model: ParsedStepModel,
+  thumbnail?: string
+): Promise<void> {
   const normName = normalizeModelName(model.displayName);
   setLastOpened({ type: 'recent', key, name: model.displayName });
 
@@ -169,6 +174,7 @@ export async function putCached(key: string, model: ParsedStepModel): Promise<vo
       triangleCount: model.metadata.triangleCount,
       instancesCount: model.metadata.instancesCount,
       hasColors: model.metadata.hasColors,
+      ...(thumbnail ? { thumbnail } : {}),
     };
 
     const tx = db.transaction(['meta', 'data'], 'readwrite');
